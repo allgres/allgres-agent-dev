@@ -170,8 +170,10 @@ extension_sql_file!("../sql/decision_rules.sql", name = "decision_rules", requir
 extension_sql_file!("../sql/conversations.sql", name = "conversations", requires = ["decision_rules"]);
 // Model steps inside a procedure (docs/adaptive-execution.md, 4.2 and 4.3).
 extension_sql_file!("../sql/procedure_infer.sql", name = "procedure_infer", requires = ["conversations"]);
+// Outside functions inside a procedure.
+extension_sql_file!("../sql/procedure_fn_call.sql", name = "procedure_fn_call", requires = ["procedure_infer"]);
 // A schedule that runs a procedure, and a procedure that hands over to its agent (4.4).
-extension_sql_file!("../sql/procedure_schedules.sql", name = "procedure_schedules", requires = ["procedure_infer"]);
+extension_sql_file!("../sql/procedure_schedules.sql", name = "procedure_schedules", requires = ["procedure_fn_call"]);
 // Kinds of work: verdicts on finished runs, and what the runs look like (A1).
 extension_sql_file!("../sql/work_kinds.sql", name = "work_kinds", requires = ["procedure_schedules"]);
 // Cases, trials and the cheaper model of a procedure's model step (A3).
@@ -182,7 +184,8 @@ extension_sql_file!("../sql/procedure_drafts.sql", name = "procedure_drafts", re
 extension_sql_file!("../sql/work_trials.sql", name = "work_trials", requires = ["procedure_drafts"]);
 extension_sql_file!("../sql/selftest_adjust.sql", name = "selftest_adjust", requires = ["work_trials"]);
 extension_sql_file!("../sql/selftest_work_trials.sql", name = "selftest_work_trials", requires = ["selftest_adjust"]);
-extension_sql_file!("../sql/selftest.sql", requires = ["selftest_work_trials"]);
+extension_sql_file!("../sql/selftest_fn_call.sql", name = "selftest_fn_call", requires = ["selftest_work_trials"]);
+extension_sql_file!("../sql/selftest.sql", requires = ["selftest_fn_call"]);
 extension_sql_file!("../sql/grants_and_facade.sql", requires = ["selftest"], finalize);
 
 #[pg_schema]

@@ -66,7 +66,7 @@ From the last 30 runs that were not wrong (at least 5):
 | Different every time | Under 90% take the same steps in the same order. Left to the agent, perhaps on a [cheaper model](#a-cheaper-model-for-the-agent) |
 | Could be all code | Every step follows a rule |
 | Part code, part model | Some steps read, judge or write |
-| Needs an agent for now | A step delegates, or calls something outside the database |
+| Needs an agent for now | A step delegates, or calls an address of the agent's own choosing (`http_request`) |
 | Already a procedure | A [scheduled procedure](procedures.md#run-from-a-schedule) does it. Its model steps are listed, each with a way to a [cheaper model](procedures.md#a-cheaper-model-for-a-step) |
 
 A query that is always the same but for its values, arguments that were in the
@@ -85,7 +85,12 @@ the [creator](creator.md) write the procedure: open the kind of work and press
    not compile goes back to it with the reason.
 2. **Tried.** The draft does the past runs again, and each new run right after
    the agent. It runs as the schedule's agent in a **read-only transaction**: a
-   draft that writes fails. Its answer has to pass the answer format and the
+   draft that writes fails. A function outside the database that may write (an
+   MCP tool not confirmed as `read`) is **not called**: what the draft would send
+   is compared with what the agent sent in that run, and it gets the answer the
+   agent got. A draft that would send something else, or leaves a write out, is
+   wrong. A read the agent also made gets the same recorded answer; any other
+   read is made. The draft's answer has to pass the answer format and the
    check function; without a check function it has to be the agent's answer (or
    the right one a person gave), spaces aside. The agent goes on doing the work,
    and nothing of a trial counts in its results, success rate or schedule budget.
@@ -99,6 +104,10 @@ the [creator](creator.md) write the procedure: open the kind of work and press
    by default, 3 to 100) and none is wrong or open. From the next run on the
    schedule runs the procedure; a run it cannot do goes to the agent
    ([handing over](procedures.md#handing-over-fallback-true)).
+
+After the approval an outside write goes out once in each run, and asks for a
+person's approval as it did when the agent made it
+([outside functions](procedures.md#outside-functions-fn_call)).
 
 A past run is given its own time as `p_args->>'scheduled_at'`. A body that uses
 it finds the data of that day.
@@ -120,7 +129,8 @@ of a model without a price cannot be counted.
 - **One run in 20 is done by the agent**, as before the approval, and the
   procedure does the same work beside it, only reading. This finds answers that
   are wrong without an error. A difference is for a person to judge. The work
-  itself is done once. A procedure that may write is not compared.
+  itself is done once: an outside write of the procedure is compared, not sent.
+  A procedure that may write to the database is not compared.
 - **It leaves 3 or more of its last 20 runs to the agent**: Home says so, and the
   kind of work lists the reasons. This goes for any procedure of a schedule that
   is a kind of work. The count starts again when the procedure is changed.

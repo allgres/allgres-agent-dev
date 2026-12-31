@@ -5399,6 +5399,7 @@ v := v || allgres_private.delegation_prompt_selftest_cases();
   v := v || allgres_private.adjust_steps_selftest_cases();
   v := v || allgres_private.adjust_drafts_selftest_cases();
   v := v || allgres_private.work_trials_selftest_cases();
+  v := v || allgres_private.fn_call_selftest_cases();
   v := v || allgres_private.agent_clone_selftest_cases();
   v := v || allgres_private.user_prefs_selftest_cases();
   v := v || allgres_private.provider_test_selftest_cases();

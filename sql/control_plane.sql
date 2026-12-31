@@ -5152,10 +5152,7 @@ BEGIN
       -- destination and which remote tool, the agent supplies the
       -- request content" split, same as http_request's own connection.
       v_req_headers := jsonb_build_object('accept', 'application/json, text/event-stream', 'content-type', 'application/json');
-      v_req_body := jsonb_build_object(
-        'jsonrpc', '2.0', 'id', 1, 'method', 'tools/call',
-        'params', jsonb_build_object('name', v_args->>'tool', 'arguments', COALESCE(v_orig_args, '{}'::jsonb))
-      );
+      v_req_body := allgres_private.mcp_call_body(v_args->>'tool', v_orig_args);
 
     ELSE
       -- 'http_request': method/headers/body, and an optional named
@@ -7246,13 +7243,15 @@ BEGIN
       'type', 'procedure_result',
       'content', jsonb_build_object('procedure', v_pname, 'result', COALESCE(p_result, 'null'::jsonb))
         || CASE WHEN v_fallback THEN jsonb_build_object('note',
-             'The procedure could not do this and nothing it wrote to the database was kept. Do the work another way.')
+             'The procedure could not do this and nothing it wrote to the database was kept. Do the work another way.'
+             || allgres_private.outside_note(p_call_id))
            ELSE '{}'::jsonb END
     );
   ELSE
     v_payload := jsonb_build_object(
       'type', 'error',
       'message', 'procedure ' || COALESCE(v_pname, c.procedure_id::text) || ' failed: ' || COALESCE(p_error, 'execution failed')
+        || allgres_private.outside_note(p_call_id)
     );
   END IF;
 
@@ -7517,8 +7516,10 @@ BEGIN
   END IF;
 
   -- A transport/body failure or 5xx can follow a committed mutation.
+  -- (A procedure's call to a tool that only reads can simply be made again.)
   IF c.kind IN ('function', 'mcp') AND c.method <> 'GET'
-     AND (p_status IS NULL OR p_status = 0 OR p_status >= 500) THEN
+     AND (p_status IS NULL OR p_status <= 0 OR p_status >= 500)
+     AND NOT EXISTS (SELECT 1 FROM allgres_private.procedure_waits w WHERE w.wait_id = c.procedure_wait_id AND NOT w.writes) THEN
     UPDATE allgres_private.outbound_calls SET response_status = p_status,
       response_body = left(COALESCE(p_body, ''), 200000) WHERE call_id = p_call_id;
     PERFORM allgres_private.pause_ambiguous_outbound(p_call_id, 'transport_or_server_result_unknown');
@@ -7536,6 +7537,10 @@ BEGIN
   -- waiting procedure, not to fn_submit_result.
   IF c.kind = 'infer' THEN
     RETURN jsonb_build_object('submit', allgres_private.complete_infer(p_call_id, p_status, p_body), 'call_id', p_call_id);
+  END IF;
+  -- Nor is a function its body called.
+  IF c.procedure_wait_id IS NOT NULL THEN
+    RETURN jsonb_build_object('submit', allgres_private.complete_fn_call(p_call_id, p_status, p_body), 'call_id', p_call_id);
   END IF;
 
   IF c.kind = 'function' THEN
@@ -7580,37 +7585,13 @@ BEGIN
     PERFORM allgres_private.record_capability_remote_cost(c.task_id,
       COALESCE((SELECT cost_per_call_usd FROM allgres_private.api_connections
         WHERE connection_id=c.connection_id),0));
-    IF p_status IS NULL OR p_status < 200 OR p_status >= 300 THEN
-      v_payload := jsonb_build_object(
-        'type', 'error',
-        'message', 'mcp http ' || COALESCE(p_status::text, '0') || ': ' || left(COALESCE(p_body, ''), 2000)
-      );
+    v_parsed := allgres_private.mcp_call_outcome(p_status, p_body);
+    IF v_parsed ? 'error' THEN
+      v_payload := jsonb_build_object('type', 'error', 'message',
+        CASE WHEN v_parsed->>'error' = 'http' THEN 'mcp ' ELSE 'mcp function ' || COALESCE(v_mcp_fname, 'unknown') || ' ' END || (v_parsed->>'message'));
     ELSE
-      v_parsed := allgres_private.mcp_json_body(p_body);
-      IF v_parsed IS NULL THEN
-        v_payload := jsonb_build_object(
-          'type', 'error',
-          'message', 'mcp function ' || COALESCE(v_mcp_fname, 'unknown') || ' returned invalid JSON: ' || left(COALESCE(p_body, ''), 500)
-        );
-      ELSIF v_parsed ? 'error' THEN
-        v_payload := jsonb_build_object(
-          'type', 'error',
-          'message', 'mcp function ' || COALESCE(v_mcp_fname, 'unknown') || ' failed: ' || COALESCE(v_parsed->'error'->>'message', 'unknown error')
-        );
-      ELSIF COALESCE((v_parsed->'result'->>'isError')::boolean, false) THEN
-        v_payload := jsonb_build_object(
-          'type', 'error',
-          'message', 'mcp function ' || COALESCE(v_mcp_fname, 'unknown') || ' reported a tool error: ' || left(COALESCE(v_parsed->'result'->'content'->0->>'text', ''), 500)
-        );
-      ELSE
-        v_payload := jsonb_build_object(
-          'type', 'function_result',
-          'content', jsonb_build_object(
-            'function', v_mcp_fname,
-            'result', COALESCE(v_parsed->'result'->'content', v_parsed->'result', 'null'::jsonb)
-          )
-        );
-      END IF;
+      v_payload := jsonb_build_object('type', 'function_result', 'content', jsonb_build_object(
+        'function', v_mcp_fname, 'result', COALESCE(v_parsed->'result'->'content', v_parsed->'result')));
     END IF;
 
   -- fn_search_agents' own query embedding (item: semantic delegate
@@ -7922,6 +7903,8 @@ BEGIN
     WHERE call_id = r.call_id;
     IF r.kind = 'infer' THEN
       PERFORM allgres_private.retry_infer(r.procedure_wait_id, 'the model did not answer in time');
+    ELSIF r.procedure_wait_id IS NOT NULL THEN
+      PERFORM allgres_private.lose_fn_call(r.call_id, 'worker_result_unknown');
     ELSIF EXISTS (SELECT 1 FROM allgres_private.tasks WHERE task_id = r.task_id AND status = 'running') THEN
       -- A GET (or anything that isn't a 'function' call at all -- an 'llm'/
       -- 'embedding'/'recall' completion has no side effect on an external
@@ -8059,7 +8042,7 @@ BEGIN
         ELSE
           PERFORM allgres_public.fn_submit_result(
             r.task_id,
-            jsonb_build_object('type', 'error', 'message', 'procedure execution timeout')
+            jsonb_build_object('type', 'error', 'message', 'procedure execution timeout' || allgres_private.outside_note(r.call_id))
           );
         END IF;
       EXCEPTION WHEN others THEN

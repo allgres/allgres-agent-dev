@@ -322,7 +322,7 @@ BEGIN
     SELECT n, act, target, CASE
       WHEN act = 'execute_sql' THEN CASE WHEN top_shape >= 0.9 * total THEN 'code:same_query' ELSE 'infer:other_query' END
       WHEN act IN ('call_function', 'run_procedure') THEN CASE
-        WHEN act = 'call_function' AND NOT EXISTS (SELECT 1 FROM functions f WHERE lower(f.name) = lower(target) AND f.handler = 'plpgsql') THEN 'agent:outside'
+        WHEN act = 'call_function' AND NOT EXISTS (SELECT 1 FROM functions f WHERE lower(f.name) = lower(target)) THEN 'agent:outside'
         WHEN top_shape >= 0.9 * total THEN 'code:same_arguments'
         WHEN known >= 0.9 * total THEN 'code:arguments_known'
         ELSE 'infer:arguments_chosen' END

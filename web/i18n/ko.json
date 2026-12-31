@@ -618,7 +618,7 @@
    "The same arguments every time.": "매번 인자가 같습니다.",
    "Its arguments come from the goal or an earlier result.": "인자가 목표나 앞 결과에서 그대로 나옵니다.",
    "Its arguments are chosen anew each time.": "매번 인자를 새로 정합니다.",
-   "It calls something outside the database, which a procedure cannot do yet.": "데이터베이스 밖을 부릅니다. 프로시저는 아직 할 수 없습니다.",
+   "It asks an address of its own choosing outside the database, which a procedure cannot do.": "데이터베이스 밖의 주소를 직접 정해 부릅니다. 프로시저는 할 수 없습니다.",
    "Everything in the answer was in an earlier result.": "답의 내용이 모두 앞 결과에 있었습니다.",
    "It picks one of a few answers. A rule may do; if not, a model.": "몇 가지 답 중 하나를 고릅니다. 규칙으로 될 수도 있고, 안 되면 모델이 필요합니다.",
    "It is written anew each time.": "매번 새로 씁니다.",

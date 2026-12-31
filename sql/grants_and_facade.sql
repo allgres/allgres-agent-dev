@@ -395,6 +395,8 @@ GRANT EXECUTE ON FUNCTION allgres_private.fn_llm_complete(jsonb, jsonb) TO sandb
 -- fn_infer (sql/procedure_infer.sql): the same reach from a procedure body, but
 -- it only reads stored answers and stops the run; it sends nothing itself.
 GRANT EXECUTE ON FUNCTION allgres_private.fn_infer(text, jsonb) TO sandbox;
+-- fn_call (sql/procedure_fn_call.sql): the same, for an outside function.
+GRANT EXECUTE ON FUNCTION allgres_private.fn_call(text, jsonb, text, text) TO sandbox;
 -- fn_selftest itself runs as allgres_owner and exercises fn_llm_complete's
 -- own fail-closed validation directly (a real network round trip is
 -- proved live instead, same distinction run_procedure's own build/call

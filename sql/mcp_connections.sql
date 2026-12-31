@@ -141,6 +141,34 @@ BEGIN
 END;
 $fn$;
 
+-- The request that runs one tool, and what came of it: {"result": ...}, or
+-- {"error": "http|invalid_json|rpc|tool", "message": ...}. JSON-RPC and MCP both
+-- report a failure inside a successful HTTP response.
+CREATE OR REPLACE FUNCTION allgres_private.mcp_call_body(p_tool text, p_args jsonb)
+RETURNS jsonb LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT jsonb_build_object('jsonrpc', '2.0', 'id', 1, 'method', 'tools/call',
+    'params', jsonb_build_object('name', p_tool, 'arguments', COALESCE(p_args, '{}'::jsonb)))
+$fn$;
+
+CREATE OR REPLACE FUNCTION allgres_private.mcp_call_outcome(p_status int, p_body text)
+RETURNS jsonb LANGUAGE plpgsql IMMUTABLE SET search_path = allgres_private, pg_temp AS $fn$
+DECLARE v jsonb;
+BEGIN
+  IF p_status IS NULL OR p_status < 200 OR p_status >= 300 THEN
+    RETURN jsonb_build_object('error', 'http', 'message', 'http ' || COALESCE(p_status::text, '0') || ': ' || left(COALESCE(p_body, ''), 2000));
+  END IF;
+  v := mcp_json_body(p_body);
+  IF jsonb_typeof(v) IS DISTINCT FROM 'object' THEN
+    RETURN jsonb_build_object('error', 'invalid_json', 'message', 'returned invalid JSON: ' || left(COALESCE(p_body, ''), 500));
+  ELSIF v ? 'error' THEN
+    RETURN jsonb_build_object('error', 'rpc', 'message', 'failed: ' || COALESCE(v->'error'->>'message', 'unknown error'));
+  ELSIF v->'result'->'isError' = 'true' THEN
+    RETURN jsonb_build_object('error', 'tool', 'message', 'reported a tool error: ' || left(COALESCE(v->'result'->'content'->0->>'text', ''), 500));
+  END IF;
+  RETURN jsonb_build_object('result', COALESCE(v->'result', 'null'::jsonb));
+END;
+$fn$;
+
 -- Proposes a risk level from the tool name and what the server hinted. Never
 -- decides: the answer is stored as suggested_risk and a person confirms it.
 -- The most dangerous match wins, and a destructive hint is never read.
