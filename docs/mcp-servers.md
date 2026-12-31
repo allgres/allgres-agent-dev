@@ -15,6 +15,19 @@ Open **Connections → MCP servers** (admin).
 
 A tool cannot be registered until you have chosen its level. The page shows a suggestion based on the tool's name and any hints the server sent, but a server's own description of itself is never trusted: the suggestion is only a starting point for your decision.
 
+## Tools that take long
+
+A request to a server is given up after 45 seconds. A tool that takes longer can answer at once with the number of a job and work on ([MCP Tasks](https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/tasks)). Allgres then asks the server from time to time whether the job is done, and the agent or the procedure goes on with the result as if the tool had just answered. There is nothing to set: it is used when the server offers it.
+
+- **How often it asks**: as often as the server says (1 second to 1 hour), else after 2 seconds and then less and less often, up to once a minute.
+- **Other work goes on.** A waiting job holds no connection, so there can be many. The task's page under **Activity** shows which tool is at work, since when, and what the server says about it.
+- **A restart** of the worker or of PostgreSQL does not lose the job, and the tool is not called again.
+- **Stopping the task** tells the server to stop. A server may not be able to.
+- **A job that ends without a result** (the server no longer knows it, it was cancelled there, it asks for more input, or it is not done within 24 hours): for a tool that only reads, an error. For any other tool nobody knows what was done, so it is never sent again by itself and a person is asked to look.
+- An agent with a limit on the length of its turns (`max_turn_seconds`) is held to it while it waits too.
+
+A server that does not offer this works as before, within 45 seconds.
+
 ## When a server changes
 
 **Check again** asks the server for its tools again. If a registered tool's description or inputs changed, its function is switched off and marked *changed* until you click **Approve change**. If the server stops listing a tool, its function is switched off too. This stops a server from quietly changing what an approved tool does.
@@ -36,8 +49,10 @@ Allgres does not start programs. A server that speaks over stdin and stdout runs
 
 ## Protocol support
 
-Allgres sends the 2025 handshake (`initialize`, then the tool request with the session id) first. If a server answers that it has no such method, or rejects it, Allgres sends the request without a handshake, with the protocol version and client identity in `_meta` and the `Mcp-Method` / `Mcp-Name` headers that the 2026-07-28 revision asks for. Replies may be JSON or an event stream.
+Allgres asks a server first which revisions it speaks (`server/discover`), and again every ten minutes. One that speaks 2026-07-28 gets each request without a handshake, with the protocol version, client identity and capabilities in `_meta` and the `MCP-Protocol-Version` / `Mcp-Method` / `Mcp-Name` headers. Any other gets the 2025 handshake (`initialize`, then the request with the session id). Replies may be JSON or an event stream.
+
+Jobs are supported in both forms: `params.task` with `tasks/get` and `tasks/result` in 2025-11-25, for tools that list `execution.taskSupport`, and the `io.modelcontextprotocol/tasks` extension in 2026-07-28, where the server decides. Not supported: a job that asks for input while it runs (`input_required`), which is cancelled, and notifications about jobs; Allgres asks instead.
 
 ## What is stored
 
-`api_connections` (kind `mcp`, with `health`), `mcp_tools` (tools, the suggestion, the level a person chose, approval, status, and the registered function and procedure), `mcp_probes` (the discovery queue), `mcp_oauth_config`, `mcp_oauth_flows`, `mcp_oauth_tokens`, `mcp_oauth_jobs` (sign-in), `mcp_risk_rules` (the name patterns behind a suggestion; edit them with SQL). Dashboard actions: `mcp.servers`, `mcp.connect`, `mcp.discover`, `mcp.tools`, `mcp.tool_risk`, `mcp.tool_register`, `mcp.oauth_start`, `mcp.oauth_forget`, and `oauth.callback` (the browser's return, authorized by its one-time state). The design is in [stage3-design.md](stage3-design.md).
+`api_connections` (kind `mcp`, with `health`), `mcp_tools` (tools, the suggestion, the level a person chose, approval, status, and the registered function and procedure), `mcp_probes` (the discovery queue), `mcp_jobs` (the jobs of tools that take long: the server's number, when to ask next, and what it last said), `mcp_oauth_config`, `mcp_oauth_flows`, `mcp_oauth_tokens`, `mcp_oauth_jobs` (sign-in), `mcp_risk_rules` (the name patterns behind a suggestion; edit them with SQL). Dashboard actions: `mcp.servers`, `mcp.connect`, `mcp.discover`, `mcp.tools`, `mcp.tool_risk`, `mcp.tool_register`, `mcp.oauth_start`, `mcp.oauth_forget`, and `oauth.callback` (the browser's return, authorized by its one-time state). The design is in [stage3-design.md](stage3-design.md).

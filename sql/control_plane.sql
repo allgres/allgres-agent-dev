@@ -5152,7 +5152,8 @@ BEGIN
       -- destination and which remote tool, the agent supplies the
       -- request content" split, same as http_request's own connection.
       v_req_headers := jsonb_build_object('accept', 'application/json, text/event-stream', 'content-type', 'application/json');
-      v_req_body := allgres_private.mcp_call_body(v_args->>'tool', v_orig_args);
+      v_req_body := allgres_private.mcp_call_body(v_args->>'tool', v_orig_args,
+        allgres_private.mcp_tool_takes_tasks(v_procedure_function.function_id));
 
     ELSE
       -- 'http_request': method/headers/body, and an optional named
@@ -6767,6 +6768,10 @@ DECLARE
   v_key text;
 BEGIN
   PERFORM set_config('statement_timeout', '2000', true);
+  -- Questions about jobs a server is still working on go first, but leave
+  -- half of the room to new calls.
+  v_out := allgres_private.claim_mcp_jobs(LEAST(COALESCE(p_limit, 4), 16) / 2);
+  v_n := jsonb_array_length(v_out);
   -- The task-status join is defense in depth against fn_cancel_session (or a
   -- watchdog terminal transition) racing a row from 'queued' to claimable
   -- between when it was inserted and when this runs: a call whose task is no
@@ -6790,7 +6795,7 @@ BEGIN
       ))
     ORDER BY o.created_at
     FOR UPDATE OF o SKIP LOCKED
-    LIMIT GREATEST(1, LEAST(COALESCE(p_limit, 4), 16))
+    LIMIT GREATEST(1, LEAST(COALESCE(p_limit, 4), 16) - v_n)
   LOOP
     IF NOT allgres_private.guard_queued_call('outbound_calls', r.call_id) THEN CONTINUE; END IF;
     UPDATE allgres_private.outbound_calls
@@ -7488,6 +7493,7 @@ DECLARE
   v_requester uuid;
   v_expected_model text;
   v_mcp_fname text;
+  v_job jsonb;
 BEGIN
   PERFORM set_config('statement_timeout', '2000', true);
 
@@ -7498,6 +7504,17 @@ BEGIN
 
   IF NOT FOUND THEN
     RAISE EXCEPTION 'fn_complete_outbound: not found' USING ERRCODE = 'P0001';
+  END IF;
+
+  -- A tool that takes long (sql/mcp_tasks.sql).
+  IF c.kind = 'mcp' THEN
+    v_job := allgres_private.take_mcp_job(c, p_status, p_body);
+    IF v_job ? 'wait' THEN
+      RETURN jsonb_build_object('call_id', p_call_id, 'submit', jsonb_build_object('action', 'wait'));
+    ELSIF v_job IS NOT NULL THEN
+      p_status := (v_job->>'status')::int;
+      p_body := v_job->>'body';
+    END IF;
   END IF;
 
   -- Fencing: a call only ever completes from 'in_flight'. If it isn't
@@ -7522,7 +7539,7 @@ BEGIN
      AND NOT EXISTS (SELECT 1 FROM allgres_private.procedure_waits w WHERE w.wait_id = c.procedure_wait_id AND NOT w.writes) THEN
     UPDATE allgres_private.outbound_calls SET response_status = p_status,
       response_body = left(COALESCE(p_body, ''), 200000) WHERE call_id = p_call_id;
-    PERFORM allgres_private.pause_ambiguous_outbound(p_call_id, 'transport_or_server_result_unknown');
+    PERFORM allgres_private.pause_ambiguous_outbound(p_call_id, COALESCE(v_job->>'reason', 'transport_or_server_result_unknown'));
     RETURN jsonb_build_object('call_id', p_call_id, 'submit', jsonb_build_object('action', 'wait'));
   END IF;
 
@@ -7881,6 +7898,8 @@ BEGIN
     FROM allgres_private.outbound_calls
     WHERE status = 'in_flight'
       AND updated_at < now() - make_interval(secs => GREATEST(15, COALESCE(p_timeout_seconds, 90)))
+      -- Its server is still working on it.
+      AND NOT EXISTS (SELECT 1 FROM allgres_private.mcp_jobs j WHERE j.call_id = outbound_calls.call_id AND j.ask_at IS NOT NULL)
     FOR UPDATE SKIP LOCKED
   LOOP
     -- outcome = 'failure' for any 'llm' call this feature scores at all --

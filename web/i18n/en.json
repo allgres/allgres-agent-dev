@@ -1361,7 +1361,8 @@
    "{0} agents": "{0} agents",
    "{0} project": "{0} project",
    "{0} projects": "{0} projects",
-   "Click to read all": "Click to read all"
+   "Click to read all": "Click to read all",
+   "{0} is working on its own server since {1}. The task goes on when it is done.": "{0} is working on its own server since {1}. The task goes on when it is done."
   }
  }
 }

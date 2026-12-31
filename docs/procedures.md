@@ -314,12 +314,16 @@ except one whose tool a person confirmed as risk `read`:
 | Outcome unknown (no answer, a server error, an unreadable answer, a killed worker) | Never sent again by itself. The run ends, a person is asked to look, and the agent goes on with the task after that. |
 | Refused by the server (4xx, a JSON-RPC error, a tool error) | An ordinary error the body may catch. |
 
+A tool that takes longer than one request may, if its server offers jobs, answer
+hours later: the run waits and other work goes on (docs/mcp-servers.md, "Tools
+that take long").
+
 A call that only reads is made up to three times when the connection or the
 server fails; then it raises an ordinary error. When a run breaks or hands over
 after a write went out, the agent that takes over is told what was already done.
 Steps and calls together are limited to 100 in one run. **Read only** is about
 the database: it does not stop an outside write, which binding and approval do.
-The third parameter, `p_environment`, is for later and must stay NULL.
+The third parameter, `p_environment`, is not used and must stay NULL.
 
 ### Handing over: `{"fallback": true}`
 

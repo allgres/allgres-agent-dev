@@ -1556,7 +1556,12 @@ BEGIN
           SELECT jsonb_agg(to_jsonb(q) ORDER BY q.created_at)
           FROM (
             SELECT t.task_id, t.parent_task_id, t.agent_id, ta.name AS agent, t.delegation_depth,
-                   t.status, t.step_count, t.output, t.error, t.created_at, t.updated_at
+                   t.status, t.step_count, t.output, t.error, t.created_at, t.updated_at,
+                   -- A tool its server is still working on (sql/mcp_tasks.sql).
+                   (SELECT jsonb_build_object('tool', f.name, 'since', j.started_at, 'note', j.note)
+                    FROM allgres_private.outbound_calls o JOIN allgres_private.mcp_jobs j USING (call_id)
+                    LEFT JOIN allgres_private.functions f ON f.function_id = o.procedure_function_id
+                    WHERE o.task_id = t.task_id AND o.status = 'in_flight' AND j.ask_at IS NOT NULL LIMIT 1) AS outside
             FROM allgres_private.tasks t
             JOIN allgres_private.agents ta ON ta.agent_id = t.agent_id
             WHERE t.session_id = v_id

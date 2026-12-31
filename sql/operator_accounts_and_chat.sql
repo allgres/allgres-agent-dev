@@ -127,13 +127,18 @@ $fn$;
 -- scan.
 CREATE OR REPLACE FUNCTION allgres_public.fn_check_lost_outbound(p_call_ids uuid[])
 RETURNS uuid[]
-LANGUAGE sql
+LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = allgres_private, pg_temp
 AS $fn$
-  SELECT COALESCE(array_agg(call_id), ARRAY[]::uuid[])
-  FROM allgres_private.outbound_calls
-  WHERE call_id = ANY(p_call_ids) AND status = 'lost';
+BEGIN
+  RETURN COALESCE((SELECT array_agg(call_id)
+    FROM allgres_private.outbound_calls
+    WHERE call_id = ANY(p_call_ids) AND status = 'lost'
+      -- What is on its way is the message that tells the server to stop.
+      AND NOT EXISTS (SELECT 1 FROM allgres_private.mcp_jobs j WHERE j.call_id = outbound_calls.call_id AND j.ask = 'cancel')),
+    ARRAY[]::uuid[]);
+END;
 $fn$;
 
 GRANT EXECUTE ON FUNCTION allgres_public.fn_check_lost_outbound(uuid[]) TO worker;
