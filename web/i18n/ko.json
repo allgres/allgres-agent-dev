@@ -574,7 +574,19 @@
   },
   "Abilities": {
    "+ Create": "+ 만들기",
-   "What an agent can use. A function is a tool it can call; a procedure is a how-to it follows. Give an agent an ability from the Canvas or the Agents page.": "에이전트가 쓸 수 있는 것입니다. 함수는 부를 수 있는 도구이고, 프로시저는 따르는 절차입니다. 캔버스나 에이전트 화면에서 에이전트에게 능력을 부여하세요."
+   "What an agent can use. A function is a tool it can call; a procedure is a how-to it follows. Give an agent an ability from the Canvas or the Agents page.": "에이전트가 쓸 수 있는 것입니다. 함수는 부를 수 있는 도구이고, 프로시저는 따르는 절차입니다. 캔버스나 에이전트 화면에서 에이전트에게 능력을 부여하세요.",
+   "Model steps": "모델 단계",
+   "Add step": "단계 추가",
+   "What the body asks a model, called by name in the body.": "본문이 모델에게 묻는 일입니다. 본문에서 이름으로 부릅니다.",
+   "the agent's model": "에이전트의 모델",
+   "Step name": "단계 이름",
+   "Answer format (JSON, blank for any text)": "답 형식 (JSON, 비우면 자유로운 글)",
+   "The answer format is not valid JSON.": "답 형식이 올바른 JSON이 아닙니다.",
+   "Different inputs in one run, at most": "한 번 실행할 때 서로 다른 입력의 최대 수",
+   "Use the agent's model": "에이전트의 모델 사용",
+   "Save step": "단계 저장",
+   "Calls: {0}": "호출 {0}회",
+   "Instructions": "지시문"
   },
   "SQL": {
    "Runs as": "실행 계정",

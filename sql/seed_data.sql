@@ -580,6 +580,7 @@ SELECT pg_catalog.pg_extension_config_dump('allgres_private.api_connections', ''
 SELECT pg_catalog.pg_extension_config_dump('allgres_private.api_connection_secrets', '');
 SELECT pg_catalog.pg_extension_config_dump('allgres_private.procedures', '');
 SELECT pg_catalog.pg_extension_config_dump('allgres_private.procedure_history', '');
+SELECT pg_catalog.pg_extension_config_dump('allgres_private.procedure_steps', '');
 SELECT pg_catalog.pg_extension_config_dump('allgres_private.functions', '');
 SELECT pg_catalog.pg_extension_config_dump('allgres_private.procedure_function_bindings', '');
 SELECT pg_catalog.pg_extension_config_dump('allgres_private.schedules', '');

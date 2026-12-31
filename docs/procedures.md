@@ -150,7 +150,7 @@ this way: the queue and `SET ROLE` only exist to get *into* the
 role-scoped session in the first place, not for every statement run once
 inside it. This also means the body can only call something synchronous
 directly as a nested statement — another plpgsql Function, ordinary SQL,
-or `allgres_private.fn_llm_complete` (below) — never an `http_get`/
+or a model step with `allgres_private.fn_infer` (below) — never an `http_get`/
 `http_request`/`mcp_call` Function, which requires an outbound HTTP round
 trip a single blocking procedure call cannot wait on; that capability
 remains future work. The result comes back once, as a `procedure_result`
@@ -162,7 +162,61 @@ agent's role has no grant on failed with the identical genuine
 `permission denied` a plpgsql Function would (see KNOWN_ISSUES.md's Phase
 3c entry).
 
+### Model steps: `fn_infer`
+
+A body asks a model for one thing at a time, by the name of a **step**:
+
+```sql
+DECLARE v_kind jsonb; v_title jsonb;
+BEGIN
+  v_kind := allgres_private.fn_infer('classify', p_args->'text');
+  v_title := allgres_private.fn_infer('title', jsonb_build_object('text', p_args->'text', 'kind', v_kind));
+  INSERT INTO public.tickets (kind, title) VALUES (v_kind->>'category', v_title #>> '{}');
+  p_result := jsonb_build_object('ok', true);
+END
+```
+
+What a step asks is kept outside the body, under **Model steps** in the
+procedure's editor (or `procedures.steps.save` / `fn_set_procedure_step`):
+
+| | |
+|---|---|
+| Instructions | What to do with the input. The input itself is passed as data, not as instructions. |
+| Answer format | Blank for any text; `{"type":"text","one_of":["yes","no"],"max_length":80}`; or `{"type":"object","fields":{"category":{"type":"string","one_of":["bug","question"]},"note":{"type":"string","optional":true}}}`. Field types: string, number, boolean, array, object. |
+| Different inputs in one run | 4 unless changed: the first, and three more if the data changed while the run waited. Raise it for a step inside a loop. One run asks models at most 100 times. |
+| Model | Its own provider and model, if set; else the procedure's model override; else the model the task runs on. |
+
+`fn_infer` always returns `jsonb`; a text answer is a JSON string, so read it
+with `v #>> '{}'`. An answer that does not fit the format is asked again with
+the reason, as is a failed or lost request, three attempts in all. After that
+(or at once for something asking again cannot fix, such as a refused key or no
+model set) `fn_infer` raises an ordinary error the body may catch.
+
+**The body runs more than once.** At a step without an answer the body stops,
+everything it wrote is rolled back, and the model is asked in the background
+like any other model call. When the answer is stored the body runs again from
+the top and passes that step at once. So:
+
+- while a model thinks, the worker does other work, and the 60-second limit
+  counts only the body's own time;
+- writes to the database are there once, from the last run;
+- a value that differs on every run (the current time, a random number) must
+  not be part of a step's input: pass it in `p_args` instead;
+- `EXCEPTION WHEN OTHERS` does not catch the stop, and a body that names
+  `assert_failure` in a handler is refused, because it would;
+- after a database restart the stored answers are used again.
+
+Tokens and cost are on each call's `outbound_calls` row (`kind = 'infer'`,
+with the step's name), count toward the budget of the schedule that started the
+work, and are added up per step in the editor. A person's approval of a run
+covers its steps as they were: changing one asks again. Steps belong to the
+procedure the agent runs; a procedure called from inside it uses that one's.
+
 ### A Procedure body's own `call_llm`-style helper: `fn_llm_complete`
+
+**Use `fn_infer` in new procedures.** This older helper keeps the whole worker
+waiting for the model (other tasks and the dashboard included) and records no
+cost. It stays for procedures that already use it.
 
 A Procedure body can ask an LLM something mid-pipeline, synchronously,
 with `p_result := allgres_private.fn_llm_complete(p_messages, p_llm_config)`
@@ -196,7 +250,7 @@ capability, now real code as well as a description; a **Function** is one
 operation inside it — fixed for `http_get`, a real role-scoped PL/pgSQL
 body for `plpgsql`, one remote tool call for `mcp_call`. A Procedure body
 may only call something synchronous this way (another `plpgsql` Function,
-ordinary SQL, or `fn_llm_complete`) — an `http_get`/`http_request`/
+ordinary SQL, or `fn_llm_complete`) or a model step — an `http_get`/`http_request`/
 `mcp_call` Function needs a real outbound HTTP round trip, which a single
 blocking `CALL` cannot wait on; that remains future work (see the v2
 redesign notes in KNOWN_ISSUES.md).

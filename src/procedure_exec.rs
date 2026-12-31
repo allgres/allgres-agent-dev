@@ -16,7 +16,7 @@
 use crate::function_exec::{run_guarded_build, valid_sql_ident, with_fixed_role};
 use crate::rpc::valid_uuid;
 use crate::runtime_worker::drop_privileges;
-use crate::sandbox::{PG_STATEMENT_TIMEOUT_ID, run_in_subtransaction, valid_pg_role};
+use crate::sandbox::{PG_STATEMENT_TIMEOUT_ID, run_in_subtransaction_or, valid_pg_role};
 use crate::{PROCEDURE_CALL_TIMEOUT_MS, SQL_CLAIM_LIMIT};
 use pgrx::JsonB;
 use pgrx::bgworkers::BackgroundWorker;
@@ -138,20 +138,25 @@ pub(crate) fn claim_procedure_call_jobs(limit: i32) -> Value {
 /// `SQL_STATEMENT_TIMEOUT_MS` a plain Function call uses: unlike a
 /// Function, a Procedure's body may call `allgres_private.fn_llm_complete`
 /// (Phase 3e), a real synchronous HTTP round trip on this same thread.
+///
+/// A body that reaches a model step without a stored answer stops with
+/// `Stopped::Waiting`: its writes are rolled back with the subtransaction, and
+/// the model is asked by an HTTP thread (sql/procedure_infer.sql). The 60
+/// seconds therefore cover only the time its own code runs.
 fn run_procedure_call(
     call_id: &str,
     sql_ident: &str,
     args: &Value,
     pg_role: Option<&str>,
-) -> Result<Value, String> {
+) -> Result<Value, Stopped> {
     if !valid_sql_ident(sql_ident, "proc_") {
-        return Err("invalid sql_ident".to_string());
+        return Err(Stopped::Failed("invalid sql_ident".to_string()));
     }
     let role = pg_role.filter(|r| valid_pg_role(r)).unwrap_or("sandbox");
     let sql = format!("CALL allgres_functions.{sql_ident}($1::jsonb, '{{}}'::jsonb)");
     let args = args.clone();
     BackgroundWorker::transaction(|| {
-        run_in_subtransaction(|| {
+        run_in_subtransaction_or(|| {
             let dropped = drop_privileges()
                 && Spi::run_with_args(
                     "SELECT allgres_private.begin_local_execution('procedure_calls', $1::uuid)",
@@ -165,7 +170,7 @@ fn run_procedure_call(
                 ))
                 .is_ok();
             if !dropped {
-                return Err("procedure role unavailable".to_string());
+                return Err(Stopped::Failed("procedure role unavailable".to_string()));
             }
             unsafe {
                 enable_timeout_after(PG_STATEMENT_TIMEOUT_ID, PROCEDURE_CALL_TIMEOUT_MS);
@@ -174,15 +179,60 @@ fn run_procedure_call(
                 match Spi::get_one_with_args::<JsonB>(&sql, &[JsonB(args).into()]) {
                     Ok(Some(JsonB(v))) => Ok(v),
                     Ok(None) => Ok(Value::Null),
-                    Err(e) => Err(e.to_string()),
+                    Err(e) => Err(Stopped::Failed(e.to_string())),
                 }
             });
             unsafe {
                 disable_timeout(PG_STATEMENT_TIMEOUT_ID, false);
             }
             r
-        })
+        }, Stopped::from_error)
     })
+}
+
+/// Why a run ended without a result.
+enum Stopped {
+    /// At a model step that has no answer yet: `{"step": ..., "input": ...}`.
+    Waiting(Value),
+    Failed(String),
+}
+
+impl Stopped {
+    /// allgres_private.fn_infer's own exception. The body's code could raise the
+    /// same one, which gains it nothing: the request is only a step name and an
+    /// input, and fn_suspend_procedure_call checks both again.
+    fn from_error(e: &pg_sys::panic::ErrorReportWithLevel) -> Self {
+        if e.sql_error_code() == PgSqlErrorCode::ERRCODE_ASSERT_FAILURE
+            && e.message() == "allgres: procedure is waiting for an answer"
+            && let Some(request) = e.detail().and_then(|d| serde_json::from_str(d).ok())
+        {
+            return Stopped::Waiting(request);
+        }
+        Stopped::Failed(e.message().to_string())
+    }
+}
+
+fn suspend_procedure_call(call_id: &str, request: Value) {
+    BackgroundWorker::transaction(|| {
+        if !drop_privileges() {
+            // The row stays 'in_flight' for fn_watchdog, as below.
+            pgrx::warning!(
+                "Allgres: skipping fn_suspend_procedure_call for call {} -- privilege drop failed",
+                call_id
+            );
+            return;
+        }
+        if let Err(e) = Spi::get_one_with_args::<JsonB>(
+            "SELECT allgres_public.fn_suspend_procedure_call($1::uuid, $2)",
+            &[call_id.into(), JsonB(request).into()],
+        ) {
+            pgrx::warning!(
+                "Allgres: fn_suspend_procedure_call failed for call {}: {}",
+                call_id,
+                e
+            );
+        }
+    });
 }
 
 fn submit_procedure_call_result(call_id: &str, outcome: Result<Value, String>) {
@@ -236,8 +286,11 @@ pub(crate) fn pump_procedure_calls() -> usize {
         }
         let args = call.get("args").cloned().unwrap_or_else(|| json!({}));
         let pg_role = call.get("pg_role").and_then(Value::as_str);
-        let outcome = run_procedure_call(call_id, sql_ident, &args, pg_role);
-        submit_procedure_call_result(call_id, outcome);
+        match run_procedure_call(call_id, sql_ident, &args, pg_role) {
+            Ok(v) => submit_procedure_call_result(call_id, Ok(v)),
+            Err(Stopped::Failed(e)) => submit_procedure_call_result(call_id, Err(e)),
+            Err(Stopped::Waiting(request)) => suspend_procedure_call(call_id, request),
+        }
         n += 1;
     }
     n

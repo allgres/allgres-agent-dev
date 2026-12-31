@@ -88,6 +88,18 @@ pub(crate) fn run_in_subtransaction<F>(f: F) -> Result<Value, String>
 where
     F: FnOnce() -> Result<Value, String> + std::panic::UnwindSafe,
 {
+    run_in_subtransaction_or(f, |e| e.message().to_string())
+}
+
+/// Same, for a caller that needs more of a caught error than its message
+/// (src/procedure_exec.rs reads the detail of a procedure's pause).
+pub(crate) fn run_in_subtransaction_or<F, E>(
+    f: F,
+    describe: fn(&pg_sys::panic::ErrorReportWithLevel) -> E,
+) -> Result<Value, E>
+where
+    F: FnOnce() -> Result<Value, E> + std::panic::UnwindSafe,
+{
     let old_context = unsafe { pg_sys::CurrentMemoryContext };
     let old_owner = unsafe { pg_sys::CurrentResourceOwner };
 
@@ -102,20 +114,22 @@ where
 
     let result = PgTryBuilder::new(f)
         .catch_others(|caught| {
-            let message = match &caught {
+            let error = match &caught {
                 pg_sys::panic::CaughtError::PostgresError(e)
-                | pg_sys::panic::CaughtError::ErrorReport(e) => e.message().to_string(),
-                pg_sys::panic::CaughtError::RustPanic { ereport, .. } => {
-                    ereport.message().to_string()
-                }
+                | pg_sys::panic::CaughtError::ErrorReport(e) => describe(e),
+                pg_sys::panic::CaughtError::RustPanic { ereport, .. } => describe(ereport),
             };
             unsafe {
+                // An error skips the caller's own disable_timeout. Left armed,
+                // the timer would cancel whatever this worker runs when it goes
+                // off, long after the statement it was meant for.
+                disable_timeout(PG_STATEMENT_TIMEOUT_ID, false);
                 pg_sys::MemoryContextSwitchTo(old_context);
                 pg_sys::RollbackAndReleaseCurrentSubTransaction();
                 pg_sys::MemoryContextSwitchTo(old_context);
                 pg_sys::CurrentResourceOwner = old_owner;
             }
-            Err(message)
+            Err(error)
         })
         .execute();
 

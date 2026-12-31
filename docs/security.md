@@ -390,6 +390,16 @@ whose body read `llm_secrets` directly failed with the identical genuine
 Function and branched on its result did so correctly under that same
 one role for the whole call.
 
+`allgres_private.fn_infer` (a Procedure's model step) sends nothing itself
+and holds no secret: it returns an answer already stored for this run, or
+stops the run with an exception carrying a step name and an input. The body's
+own code could raise the same exception, so the worker treats it as a request
+to check, not as trusted: the step must be defined on that procedure, and the
+instructions, model and limits come from tables no agent role can read or
+write. The call then goes through `outbound_calls`, with the same guards and
+claim-time credential as an agent's own turn. Which run is asking comes from
+`local_execution_context`, which only the worker writes.
+
 `allgres_private.fn_llm_complete` -- the one thing a Procedure body may
 call to reach the network directly, for a synchronous `call_llm`-style
 judgment call (see [Procedures](procedures.md)) -- deliberately does

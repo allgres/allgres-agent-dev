@@ -168,7 +168,9 @@ extension_sql_file!("../sql/agent_clone.sql", name = "agent_clone", requires = [
 extension_sql_file!("../sql/user_prefs.sql", name = "user_prefs", requires = ["agent_clone"]);
 extension_sql_file!("../sql/decision_rules.sql", name = "decision_rules", requires = ["user_prefs"]);
 extension_sql_file!("../sql/conversations.sql", name = "conversations", requires = ["decision_rules"]);
-extension_sql_file!("../sql/selftest.sql", requires = ["conversations"]);
+// Model steps inside a procedure (docs/adaptive-execution.md, 4.2 and 4.3).
+extension_sql_file!("../sql/procedure_infer.sql", name = "procedure_infer", requires = ["conversations"]);
+extension_sql_file!("../sql/selftest.sql", requires = ["procedure_infer"]);
 extension_sql_file!("../sql/grants_and_facade.sql", requires = ["selftest"], finalize);
 
 #[pg_schema]

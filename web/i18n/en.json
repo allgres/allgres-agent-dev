@@ -573,7 +573,19 @@
   },
   "Abilities": {
    "+ Create": "+ Create",
-   "What an agent can use. A function is a tool it can call; a procedure is a how-to it follows. Give an agent an ability from the Canvas or the Agents page.": "What an agent can use. A function is a tool it can call; a procedure is a how-to it follows. Give an agent an ability from the Canvas or the Agents page."
+   "What an agent can use. A function is a tool it can call; a procedure is a how-to it follows. Give an agent an ability from the Canvas or the Agents page.": "What an agent can use. A function is a tool it can call; a procedure is a how-to it follows. Give an agent an ability from the Canvas or the Agents page.",
+   "Model steps": "Model steps",
+   "Add step": "Add step",
+   "What the body asks a model, called by name in the body.": "What the body asks a model, called by name in the body.",
+   "the agent's model": "the agent's model",
+   "Step name": "Step name",
+   "Answer format (JSON, blank for any text)": "Answer format (JSON, blank for any text)",
+   "The answer format is not valid JSON.": "The answer format is not valid JSON.",
+   "Different inputs in one run, at most": "Different inputs in one run, at most",
+   "Use the agent's model": "Use the agent's model",
+   "Save step": "Save step",
+   "Calls: {0}": "Calls: {0}",
+   "Instructions": "Instructions"
   },
   "SQL": {
    "Runs as": "Runs as",

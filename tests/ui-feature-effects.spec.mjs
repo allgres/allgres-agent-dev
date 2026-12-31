@@ -217,3 +217,36 @@ test('an archived chat leaves the list and takes no more messages', async ({ pag
   const sent = await api(page, { action: 'conv.send', conversation_id: id, message: 'still there?' });
   expect(sent.ok).toBe(false);
 });
+
+test('a model step added to a procedure is asked, answered and counted', async ({ page }) => {
+  test.setTimeout(90000);
+  const S = Date.now().toString(36);
+  await login(page, 'ui_admin', 'ui-admin-password');
+  await seed(page);
+  const name = 'fx_triage_' + S;
+  // The result carries "proposal_id" because that is what makes the mock stop repeating its action.
+  need(await api(page, { action: 'procedures.create', name, content: 'Triage a message.',
+    body: `BEGIN p_result := jsonb_build_object('proposal_id', 'none', 'kind', allgres_private.fn_infer('classify', p_args->'text')->>'category'); END` }));
+  const open = async () => page.locator(`.editProc[data-id="${(await api(page, { action: 'procedures.list' })).procedures.find(p => p.name === name).procedure_id}"]`).click();
+  await go(page, 'Abilities');
+  await open();
+  await page.locator('#stepAdd').click();
+  await page.locator('#stName').fill('classify');
+  await page.locator('#stText').fill('Classify the message.\nMOCK_ACTION: {"category":"bug"}');
+  await page.locator('#stFormat').fill('{"type":"object"');
+  await page.locator('#stSave').click();
+  await expect(page.locator('body')).toContainText('The answer format is not valid JSON.');
+  await page.locator('#stFormat').fill('{"type":"object","fields":{"category":{"type":"string","one_of":["bug","question"]}}}');
+  await page.locator('#stSave').click();
+  await expect(page.locator('#pcSteps')).toContainText('Calls: 0');
+  await page.locator('#closeM').click();
+
+  const agent = await makeAgent(page, 'fx_triager_' + S, `MOCK_ACTION: {"action":"run_procedure","procedure":"${name}","args":{"text":"it crashes"}}`);
+  need(await api(page, { action: 'permissions.grant', agent_id: agent, type: 'procedure', ref: name }));
+  await expect.poll(async () => (await api(page, { action: 'procedures.list' })).procedures.find(p => p.name === name).build_status, { timeout: 15000 }).toBe('built');
+  const run = need(await api(page, { action: 'run', agent_id: agent, goal: 'triage ' + S }));
+  const s = await finished(page, run.session_id);
+  expect(JSON.stringify(s)).toMatch(/"kind":\s*"bug"/);
+  await open();
+  await expect(page.locator('#pcSteps')).toContainText('Calls: 1');
+});

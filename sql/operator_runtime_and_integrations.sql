@@ -788,6 +788,11 @@ BEGIN
   IF p_body ~* '\ySET\s+(SESSION\s+)?ROLE\y' OR p_body ~* '\yRESET\s+ROLE\y' THEN
     RAISE EXCEPTION 'function body may not change role' USING ERRCODE = 'P0001';
   END IF;
+  -- fn_infer stops a run with this error, which WHEN OTHERS does not catch; a
+  -- handler that names it would swallow the stop.
+  IF p_body ~* '\yWHEN\y[^;]*(\yASSERT_FAILURE\y|P0004)' THEN
+    RAISE EXCEPTION 'function body may not catch assert_failure: fn_infer uses it to pause the procedure' USING ERRCODE = 'P0001';
+  END IF;
 END;
 $fn$;
 

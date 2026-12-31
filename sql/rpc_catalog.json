@@ -991,7 +991,8 @@
   {
     "action": "provider.update",
     "guards": [
-      "require_admin_if_accounts_exist"
+      "require_admin_if_accounts_exist",
+      "session_user"
     ],
     "params": [
       "allow_private_network",
@@ -1011,7 +1012,8 @@
   {
     "action": "provider.create",
     "guards": [
-      "require_admin_if_accounts_exist"
+      "require_admin_if_accounts_exist",
+      "session_user"
     ],
     "params": [
       "allow_private_network",
@@ -1621,6 +1623,32 @@
       "is_active",
       "procedure_id",
       "session_token"
+    ]
+  },
+  {
+    "action": "procedures.steps.save",
+    "guards": [
+      "require_admin_if_accounts_exist"
+    ],
+    "params": [
+      "answer_format",
+      "instructions",
+      "llm_config",
+      "max_inputs",
+      "procedure_id",
+      "session_token",
+      "step"
+    ]
+  },
+  {
+    "action": "procedures.steps.delete",
+    "guards": [
+      "require_admin_if_accounts_exist"
+    ],
+    "params": [
+      "procedure_id",
+      "session_token",
+      "step"
     ]
   },
   {

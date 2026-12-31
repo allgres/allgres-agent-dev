@@ -129,9 +129,9 @@ pub(crate) fn run_guarded_build(
 /// session therefore must prohibit role changes while author code runs,
 /// including set_config('role', ...) and dynamically constructed statements.
 /// On a PostgreSQL error the enclosing subtransaction restores this context.
-pub(crate) fn with_fixed_role<F>(run: F) -> Result<Value, String>
+pub(crate) fn with_fixed_role<F, E>(run: F) -> Result<Value, E>
 where
-    F: FnOnce() -> Result<Value, String>,
+    F: FnOnce() -> Result<Value, E>,
 {
     let mut user_id = pg_sys::InvalidOid;
     let mut security_context = 0;

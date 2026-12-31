@@ -106,7 +106,7 @@ body{font:14px/1.5 Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFon
 .nav{display:grid;gap:4px;scrollbar-width:none}.nav::-webkit-scrollbar{display:none}.nav button{margin:0}
 .nav-group{margin:10px 0 2px;padding:0 12px;color:var(--muted);font-size:10px;font-weight:700;letter-spacing:.08em;text-transform:uppercase}.nav-sub{padding-left:24px!important;font-size:13px}.nav-top{font-weight:650}
 .main{min-width:0}.top{flex-wrap:wrap;gap:16px}.top>.row{justify-content:flex-end}
-.row{flex-wrap:wrap;min-width:0}.row>.input,.row>.select,.row>.textarea{flex:1 1 220px;width:auto;min-width:0}.spacer{flex:1 1 16px}
+.row{flex-wrap:wrap;min-width:0}.row>.input,.row>.select,.row>.textarea{flex:1 1 220px;width:auto;min-width:0}.spacer{flex:1 1 16px}#pcSteps{margin-top:18px}#stepForm .field:first-child{margin-top:12px}
 .btn{min-height:36px;line-height:1.2;white-space:nowrap;transition:background .15s,border-color .15s,color .15s}.btn:hover{background:var(--line);border-color:var(--muted)}.btn.primary{color:var(--on-accent)}.btn.primary:hover{background:var(--accent-hover);border-color:var(--accent-hover)}.btn.small{min-height:30px;padding:6px 9px}
 .input{min-height:36px;line-height:1.2}
 .select{-webkit-appearance:none;-moz-appearance:none;appearance:none;height:36px;padding:9px 28px 9px 10px;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6' fill='none'%3E%3Cpath d='M1 1L5 5L9 1' stroke='%238b949e' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 10px center}
@@ -1947,15 +1947,47 @@ function newConnectionModal(){
 // see that table's own comment in control_plane.sql. Editing shows the
 // full version history and a Rollback button per past version, the same
 // idea as an agent's own policy History modal. ---
+// Model steps: what the body's fn_infer('name', input) asks, and which model
+// answers (docs/procedures.md). Saved on their own, not with the procedure.
+function procedureSteps(pid,steps,edit){
+  const box=$('#pcSteps');if(!box)return;
+  const reload=async()=>procedureSteps(pid,(await rpc('procedures.get',{procedure_id:pid})).steps||[]);
+  const row=s=>`<div class="row u-padding-4px-0-align-items-flex-start"><div class="u-flex-1-white-space-pre-wrap-font-size-12px"><b class="mono">${esc(s.step)}</b> · <span>${s.llm_config?esc(s.llm_config.provider+' / '+s.llm_config.model):"the agent's model"}</span><div class="muted">${esc(s.instructions.length>160?s.instructions.slice(0,160)+'…':s.instructions)}</div><div class="muted">${esc(tf('Calls: {0}',s.calls))}${s.cost_usd!=null?` · $${esc(Number(s.cost_usd).toFixed(4))}`:''}</div></div><button class="btn small stepEdit" data-step="${esc(s.step)}">Edit</button><button class="btn small stepDel" data-step="${esc(s.step)}">Delete</button></div>`;
+  box.innerHTML=`<div class="row"><b>Model steps</b><span class="spacer"></span>${edit?'':'<button class="btn small" id="stepAdd">Add step</button>'}</div><div class="muted u-font-size-12px">What the body asks a model, called by name in the body.</div>${steps.map(row).join('')}<div id="stepForm"></div>`;
+  $('#stepAdd')?.addEventListener('click',()=>procedureSteps(pid,steps,{}));
+  box.querySelectorAll('.stepEdit').forEach(b=>b.onclick=()=>procedureSteps(pid,steps,steps.find(x=>x.step===b.dataset.step)));
+  box.querySelectorAll('.stepDel').forEach(b=>b.onclick=async()=>{if(!confirm(`Delete step ${b.dataset.step}? A body that still asks for it will fail.`))return;try{await rpc('procedures.steps.delete',{procedure_id:pid,step:b.dataset.step});toast('Deleted');await reload()}catch(e){toast(e.message)}});
+  if(edit)stepForm(pid,edit,()=>procedureSteps(pid,steps),reload);
+}
+async function stepForm(pid,s,cancel,reload){
+  const av=((await rpc('providers.available').catch(()=>({}))).providers)||[];
+  const box=$('#stepForm');if(!box)return;
+  const cur=s.llm_config||{};
+  const names=[...new Set([...av.map(x=>x.name),...(cur.provider?[cur.provider]:[])])];
+  const models=n=>av.find(x=>x.name===n)?.available_models||[];
+  box.innerHTML=`<div class="field"><label>Step name</label><input class="input mono" id="stName" value="${esc(s.step||'')}" placeholder="e.g. classify" ${s.step?'disabled':''}></div><div class="field"><label>Instructions</label><textarea class="textarea u-min-height-100px" id="stText">${esc(s.instructions||'')}</textarea></div><div class="field"><label>Answer format (JSON, blank for any text)</label><textarea class="textarea mono u-min-height-60px" id="stFormat" placeholder='{"type":"object","fields":{"category":{"type":"string","one_of":["bug","question"]}}}'>${s.answer_format?esc(JSON.stringify(s.answer_format)):''}</textarea></div><div class="field"><label>Different inputs in one run, at most</label><input class="input" type="number" min="1" max="100" id="stMax" value="${esc(s.max_inputs||4)}"></div><div class="grid2"><div class="field"><label>Provider</label><select class="select" id="stProv"><option value="">Use the agent's model</option>${names.map(n=>`<option ${n===cur.provider?'selected':''}>${esc(n)}</option>`).join('')}</select></div><div class="field"><label>Model</label>${modelField('stModel',models(cur.provider),cur.model||'')}</div></div><div class="row"><button class="btn primary" id="stSave">Save step</button><button class="btn" id="stCancel">Cancel</button></div>`;
+  $('#stProv').onchange=()=>setModelField('stModel',models($('#stProv').value),false);
+  $('#stCancel').onclick=cancel;
+  $('#stSave').onclick=async()=>{
+    try{
+      const f=$('#stFormat').value.trim();let format=null;
+      if(f){try{format=JSON.parse(f)}catch(e){throw new Error('The answer format is not valid JSON.')}}
+      const prov=$('#stProv').value;
+      await rpc('procedures.steps.save',{procedure_id:pid,step:$('#stName').value.trim(),instructions:$('#stText').value,answer_format:format,max_inputs:$('#stMax').value,llm_config:prov?{...(cur.provider===prov?cur:{}),provider:prov,model:$('#stModel').value.trim()}:null});
+      toast('Saved');await reload();
+    }catch(e){toast(e.message)}
+  };
+}
 async function procedureModal(p){
   const buildLine=p.body?`<div class="muted u-font-size-12px-margin-bottom-10px">Build: ${esc(p.build_status||'—')}${p.build_error?' -- '+esc(p.build_error):''}</div>`:'';
   $('#modal').classList.remove('hidden');$('#modal').innerHTML=`<div class="dialog"><div class="row"><h3>${esc(p.name)}</h3><span class="spacer"></span><button class="btn" id="closeM">Close</button></div><div class="field"><label>Content <span class="muted">-- shown as guidance in every granted agent's prompt</span></label><textarea class="textarea u-min-height-100px" id="pcContent">${esc(p.content)}</textarea></div><div class="field"><label>Body <span class="muted">-- optional; real PL/pgSQL a granted agent can run with run_procedure, assigning p_result before it ends. Leave blank to keep content-only.</span></label><textarea class="textarea mono u-min-height-140px" id="pcBody" placeholder="BEGIN
   p_result := jsonb_build_object('ok', true);
-END;">${esc(p.body||'')}</textarea></div>${buildLine}<div class="field"><label><input type="checkbox" id="pcEnabled" ${p.is_active?'checked':''}> Enabled</label></div><button class="btn primary" id="savePc">Save</button><div class="muted u-font-size-12px-margin-14px-0-6px">Version history (current: v${esc(p.generation)})</div><div id="pcHistory" class="muted">Loading…</div></div>`;
+END;">${esc(p.body||'')}</textarea></div>${buildLine}<div class="field"><label><input type="checkbox" id="pcEnabled" ${p.is_active?'checked':''}> Enabled</label></div><button class="btn primary" id="savePc">Save</button><div id="pcSteps"></div><div class="muted u-font-size-12px-margin-14px-0-6px">Version history (current: v${esc(p.generation)})</div><div id="pcHistory" class="muted">Loading…</div></div>`;
   $('#closeM').onclick=closeModal;
   $('#savePc').onclick=async()=>{try{await rpc('procedures.update',{procedure_id:p.procedure_id,content:$('#pcContent').value,is_active:$('#pcEnabled').checked,body:$('#pcBody').value.trim()||null});closeModal();toast('Saved');loadPage()}catch(e){toast(e.message)}};
   try{
     const d=await rpc('procedures.get',{procedure_id:p.procedure_id});
+    procedureSteps(p.procedure_id,d.steps||[]);
     $('#pcHistory').innerHTML=(d.history||[]).map(h=>`<div class="row u-padding-4px-0-align-items-flex-start"><div class="mono muted u-font-size-11px-min-width-110px">v${esc(h.generation)} · ${esc(h.changed_at)}</div><div class="u-flex-1-white-space-pre-wrap-font-size-12px">${esc(h.content)}</div><button class="btn small rollbackPc" data-gen="${esc(h.generation)}">Rollback</button></div>`).join('')||'<div class="muted u-font-size-12px">No earlier versions.</div>';
     document.querySelectorAll('.rollbackPc').forEach(b=>b.onclick=async()=>{if(!confirm(`Roll back to v${b.dataset.gen}? This creates a new version with that content, it does not erase what happened since.`))return;try{await rpc('procedures.rollback',{procedure_id:p.procedure_id,generation:b.dataset.gen});closeModal();toast('Rolled back');loadPage()}catch(e){toast(e.message)}});
   }catch(e){$('#pcHistory').textContent=e.message}

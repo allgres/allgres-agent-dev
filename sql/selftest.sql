@@ -5317,6 +5317,7 @@ BEGIN
     'canvas.groups.merge', 'canvas.groups.set_member', 'canvas.delegation.add', 'canvas.delegation.remove',
     'canvas.grant', 'canvas.templates.save', 'canvas.templates.delete', 'canvas.templates.instantiate',
     'canvas.run', 'agents.set_task_model',
+    'procedures.steps.save', 'procedures.steps.delete',
     'org.state', 'org.units.save', 'org.units.delete', 'org.roles.save', 'org.roles.delete',
     'org.memberships.add', 'org.memberships.remove', 'approval_rules.save', 'approval_rules.delete',
     'approval_delegations.add', 'approval_delegations.remove',
@@ -5348,6 +5349,7 @@ BEGIN
     'canvas.groups.merge', 'canvas.groups.set_member', 'canvas.delegation.add', 'canvas.delegation.remove',
     'canvas.grant', 'canvas.templates.save', 'canvas.templates.delete', 'canvas.templates.instantiate',
     'canvas.run', 'agents.set_task_model',
+    'procedures.steps.save', 'procedures.steps.delete',
     'org.state', 'org.units.save', 'org.units.delete', 'org.roles.save', 'org.roles.delete',
     'org.memberships.add', 'org.memberships.remove', 'approval_rules.save', 'approval_rules.delete',
     'approval_delegations.add', 'approval_delegations.remove',
@@ -5385,6 +5387,7 @@ v := v || allgres_private.model_listed_selftest_cases();
 v := v || allgres_private.delegation_prompt_selftest_cases();
   v := v || allgres_private.inference_settings_selftest_cases();
   v := v || allgres_private.agent_models_selftest_cases();
+  v := v || allgres_private.procedure_infer_selftest_cases();
   v := v || allgres_private.agent_clone_selftest_cases();
   v := v || allgres_private.user_prefs_selftest_cases();
   v := v || allgres_private.provider_test_selftest_cases();
@@ -8769,6 +8772,208 @@ BEGIN
   END;
   ok := ok AND v_err LIKE '%top_k%';
   v := v || jsonb_build_array(jsonb_build_object('name', 'a_policy_keeps_valid_settings_clears_a_null_and_refuses_an_invalid_one', 'ok', ok));
+  RETURN v;
+END;
+$fn$;
+
+-- Model steps of a procedure (sql/procedure_infer.sql), without the worker: this
+-- function plays its part by calling the claim/suspend/complete functions.
+CREATE OR REPLACE FUNCTION allgres_private.procedure_infer_selftest_cases()
+RETURNS jsonb
+LANGUAGE plpgsql
+SET search_path = allgres_private, allgres_public, pg_temp
+AS $fn$
+DECLARE
+  v jsonb := '[]'::jsonb;
+  ok boolean;
+  r jsonb;
+  c record;
+  v_prov uuid; a uuid; p uuid; t uuid; s uuid; v_call uuid; v_out uuid; v_sched uuid;
+  v_request jsonb; v_err text;
+  fmt jsonb := '{"type":"object","fields":{"kind":{"type":"string","one_of":["a","b"]},"note":{"type":"string","optional":true}}}';
+  reply text := '{"choices":[{"message":{"content":"{\"kind\":\"a\"}"}}],"usage":{"prompt_tokens":1000,"completion_tokens":500}}';
+BEGIN
+  -- Answer formats and answers.
+  ok := infer_format_issue(NULL) IS NULL AND infer_format_issue(fmt) IS NULL
+    AND infer_format_issue('{"type":"text","one_of":["x"],"max_length":5}') IS NULL
+    AND infer_format_issue('{"type":"xml"}') IS NOT NULL AND infer_format_issue('{"type":"object"}') IS NOT NULL
+    AND infer_format_issue('{"type":"text","one_of":[]}') IS NOT NULL AND infer_format_issue('[]') IS NOT NULL
+    AND infer_format_issue('{"type":"text","max_length":"5"}') IS NOT NULL
+    AND infer_format_issue('{"type":"object","fields":{"x":{"type":"date"}}}') IS NOT NULL
+    AND infer_format_issue('{"type":"object","fields":{"x":{"type":"string","min":1}}}') IS NOT NULL;
+  v := v || jsonb_build_array(jsonb_build_object('name', 'a_steps_answer_format_must_be_valid', 'ok', ok));
+  ok := infer_read_answer(fmt, 'Sure: {"kind":"a","extra":1}') = '{"answer":{"kind":"a","extra":1}}'
+    AND infer_read_answer(fmt, '{"kind":"c"}') ? 'issue' AND infer_read_answer(fmt, '{"note":"x"}') ? 'issue'
+    AND infer_read_answer(fmt, '{"kind":"a","note":3}') ? 'issue' AND infer_read_answer(fmt, 'a') ? 'issue'
+    AND infer_read_answer(NULL, E' hi\n') = '{"answer":"hi"}' AND infer_read_answer(NULL, '  ') ? 'issue'
+    AND infer_read_answer('{"type":"text","one_of":["yes","no"]}', 'yes') = '{"answer":"yes"}'
+    AND infer_read_answer('{"type":"text","one_of":["yes","no"]}', 'yes!') ? 'issue'
+    AND infer_read_answer('{"type":"text","max_length":3}', 'long') ? 'issue';
+  v := v || jsonb_build_array(jsonb_build_object('name', 'a_steps_answer_is_checked_against_its_format', 'ok', ok));
+
+  INSERT INTO llm_providers (name, kind, base_url, allow_private_network, response_format_json_object)
+    VALUES ('zz18_p', 'openai_compat', 'http://192.0.2.10:1234/v1', true, true) RETURNING provider_id INTO v_prov;
+  INSERT INTO llm_model_prices VALUES (v_prov, 'm', 0.001, 0.002);
+  a := (fn_create_agent('zz18_agent', 'x')->>'agent_id')::uuid;
+  PERFORM fn_set_policy(a, NULL, NULL, NULL, '{"provider":"zz18_p","model":"m"}'::jsonb);
+  p := (fn_create_procedure('zz18_proc', 'x', 'BEGIN p_result := allgres_private.fn_infer(''classify'', p_args); END')->>'procedure_id')::uuid;
+  UPDATE procedures SET build_status = 'built' WHERE procedure_id = p;
+  PERFORM fn_grant_permission(a, 'procedure', 'zz18_proc');
+  PERFORM fn_set_procedure_step(p, 'classify', 'Classify.', fmt);
+
+  ok := true;
+  FOR c IN SELECT * FROM (VALUES ('Bad Name', 'x', NULL::jsonb, 4, NULL::jsonb), ('s', ' ', NULL, 4, NULL),
+      ('s', 'x', '{"type":"xml"}', 4, NULL), ('s', 'x', NULL, 0, NULL), ('s', 'x', NULL, 101, NULL),
+      ('s', 'x', NULL, 4, '{"model":"m"}'), ('s', 'x', NULL, 4, '{"provider":"zz18_none","model":"m"}')) q(step, ins, f, n, m) LOOP
+    BEGIN
+      PERFORM fn_set_procedure_step(p, c.step, c.ins, c.f, c.n, c.m);
+      ok := false;
+    EXCEPTION WHEN OTHERS THEN NULL;
+    END;
+  END LOOP;
+  v := v || jsonb_build_array(jsonb_build_object('name', 'a_step_must_be_valid_to_be_saved', 'ok', ok));
+
+  BEGIN
+    PERFORM validate_function_body('BEGIN NULL; EXCEPTION WHEN assert_failure THEN NULL; END');
+    ok := false;
+  EXCEPTION WHEN OTHERS THEN ok := SQLERRM LIKE '%assert_failure%';
+  END;
+  PERFORM validate_function_body('BEGIN NULL; EXCEPTION WHEN OTHERS THEN NULL; END');
+  v := v || jsonb_build_array(jsonb_build_object('name', 'a_body_may_not_catch_the_pause', 'ok', ok));
+
+  BEGIN
+    PERFORM fn_infer('classify', '1');
+    ok := false;
+  EXCEPTION WHEN OTHERS THEN ok := SQLERRM LIKE '%only inside a procedure%';
+  END;
+  v := v || jsonb_build_array(jsonb_build_object('name', 'fn_infer_outside_a_procedure_is_refused', 'ok', ok));
+
+  -- One run, on a schedule's budget.
+  INSERT INTO schedules (agent_id, name, goal, interval_seconds, next_run_at, max_cost_usd)
+    VALUES (a, 'zz18_sched', 'selftest infer', 3600, now() + interval '1 day', 0.001) RETURNING schedule_id INTO v_sched;
+  r := fn_create_session(a, 'selftest infer');
+  t := (r->>'task_id')::uuid; s := (r->>'session_id')::uuid;
+  UPDATE sessions SET schedule_id = v_sched WHERE session_id = s;
+  UPDATE tasks SET status = 'running' WHERE task_id = t;
+  INSERT INTO procedure_calls (task_id, procedure_id, agent_id, args, status) VALUES (t, p, a, '{"n":1}', 'in_flight') RETURNING call_id INTO v_call;
+  PERFORM begin_local_execution('procedure_calls', v_call);
+  -- WHEN OTHERS lets the pause through; only the outer, named handler sees it.
+  BEGIN
+    BEGIN
+      PERFORM fn_infer('classify', '{"n":1}');
+      ok := false;
+    EXCEPTION WHEN OTHERS THEN ok := false;
+    END;
+  EXCEPTION WHEN assert_failure THEN
+    GET STACKED DIAGNOSTICS v_err = PG_EXCEPTION_DETAIL;
+    v_request := v_err::jsonb;
+    ok := v_request = '{"step":"classify","input":{"n":1}}';
+  END;
+  v := v || jsonb_build_array(jsonb_build_object('name', 'when_others_does_not_catch_the_pause', 'ok', ok));
+
+  PERFORM fn_suspend_procedure_call(v_call, v_request);
+  SELECT * INTO c FROM outbound_calls WHERE task_id = t;
+  v_out := c.call_id;
+  ok := c.kind = 'infer' AND c.status = 'queued' AND c.procedure_id = p AND c.procedure_step = 'classify'
+    AND c.request_body->>'model' = 'm' AND c.request_body ? 'response_format'
+    AND c.request_body->'messages'->1->>'content' = '{"n": 1}'
+    AND (SELECT status FROM procedure_calls WHERE call_id = v_call) = 'waiting';
+  v := v || jsonb_build_array(jsonb_build_object('name', 'a_paused_run_queues_its_model_call', 'ok', ok));
+
+  PERFORM fn_dispatch_tasks();
+  ok := NOT EXISTS (SELECT 1 FROM outbound_calls WHERE task_id = t AND kind = 'llm');
+  v := v || jsonb_build_array(jsonb_build_object('name', 'a_waiting_procedure_holds_the_agents_next_turn', 'ok', ok));
+
+  UPDATE outbound_calls SET status = 'in_flight' WHERE call_id = v_out;
+  PERFORM fn_complete_outbound(v_out, 200, reply);
+  SELECT * INTO c FROM outbound_calls WHERE call_id = v_out;
+  ok := c.prompt_tokens = 1000 AND c.completion_tokens = 500 AND c.cost_usd = 0.002 AND c.outcome = 'success'
+    AND (SELECT spent_cost_usd = 0.002 AND NOT is_active FROM schedules WHERE schedule_id = v_sched);
+  v := v || jsonb_build_array(jsonb_build_object('name', 'a_model_steps_cost_counts_toward_the_schedules_budget', 'ok', ok));
+
+  ok := (SELECT status FROM procedure_calls WHERE call_id = v_call) = 'queued' AND fn_infer('classify', '{"n":1}') = '{"kind":"a"}';
+  v := v || jsonb_build_array(jsonb_build_object('name', 'the_next_run_gets_the_stored_answer', 'ok', ok));
+
+  r := procedure_steps_json(p);
+  ok := r->0->>'step' = 'classify' AND (r->0->>'calls')::int = 1 AND (r->0->>'cost_usd')::numeric = 0.002;
+  v := v || jsonb_build_array(jsonb_build_object('name', 'a_step_shows_its_calls_and_cost', 'ok', ok));
+
+  -- An unusable answer is asked again with the reason; a refused key is not.
+  UPDATE procedure_calls SET status = 'in_flight' WHERE call_id = v_call;
+  PERFORM fn_suspend_procedure_call(v_call, '{"step":"classify","input":2}');
+  SELECT call_id INTO v_out FROM outbound_calls WHERE task_id = t AND status = 'queued';
+  UPDATE outbound_calls SET status = 'in_flight' WHERE call_id = v_out;
+  PERFORM fn_complete_outbound(v_out, 200, '{"choices":[{"message":{"content":"no idea"}}]}');
+  SELECT * INTO c FROM outbound_calls WHERE task_id = t AND status = 'queued';
+  ok := c.request_body->'messages'->3->>'content' LIKE '%not a JSON object%' AND c.request_body->'messages'->2->>'content' = 'no idea'
+    AND (SELECT status FROM procedure_calls WHERE call_id = v_call) = 'waiting';
+  v := v || jsonb_build_array(jsonb_build_object('name', 'an_unusable_answer_is_asked_again_with_the_reason', 'ok', ok));
+  UPDATE outbound_calls SET status = 'in_flight' WHERE call_id = c.call_id;
+  PERFORM fn_complete_outbound(c.call_id, 401, 'bad key');
+  BEGIN
+    PERFORM fn_infer('classify', '2');
+    ok := false;
+  EXCEPTION WHEN OTHERS THEN ok := SQLERRM LIKE '%401%' AND NOT EXISTS (SELECT 1 FROM outbound_calls WHERE task_id = t AND status = 'queued');
+  END;
+  v := v || jsonb_build_array(jsonb_build_object('name', 'a_step_without_an_answer_raises_an_ordinary_error', 'ok', ok));
+
+  -- A lost request is asked again by the watchdog.
+  UPDATE procedure_calls SET status = 'in_flight' WHERE call_id = v_call;
+  PERFORM fn_suspend_procedure_call(v_call, '{"step":"classify","input":3}');
+  SELECT call_id INTO v_out FROM outbound_calls WHERE task_id = t AND status = 'queued';
+  UPDATE outbound_calls SET status = 'in_flight', updated_at = now() - interval '1 hour' WHERE call_id = v_out;
+  PERFORM fn_watchdog(90);
+  ok := (SELECT status FROM outbound_calls WHERE call_id = v_out) = 'lost'
+    AND EXISTS (SELECT 1 FROM outbound_calls WHERE task_id = t AND status = 'queued' AND kind = 'infer')
+    AND (SELECT status FROM tasks WHERE task_id = t) = 'running'
+    AND NOT EXISTS (SELECT 1 FROM execution_logs WHERE task_id = t AND role = 'error');
+  v := v || jsonb_build_array(jsonb_build_object('name', 'a_lost_model_step_is_asked_again', 'ok', ok));
+
+  -- Cancelling ends the wait too.
+  PERFORM fn_cancel_session(s, 'selftest');
+  PERFORM fn_watchdog(90);
+  ok := (SELECT status FROM procedure_calls WHERE call_id = v_call) = 'lost'
+    AND NOT EXISTS (SELECT 1 FROM outbound_calls WHERE task_id = t AND status IN ('queued', 'in_flight'));
+  v := v || jsonb_build_array(jsonb_build_object('name', 'cancelling_a_session_ends_a_waiting_procedure', 'ok', ok));
+
+  -- Which model: the step's own, then the procedure's, then the task's.
+  PERFORM fn_set_procedure_step(p, 'plain', 'Say.');
+  t := (fn_create_session(a, 'selftest infer model')->>'task_id')::uuid;
+  UPDATE tasks SET status = 'running', llm_override = '{"model":"task-m"}' WHERE task_id = t;
+  INSERT INTO procedure_calls (task_id, procedure_id, agent_id, status) VALUES (t, p, a, 'in_flight') RETURNING call_id INTO v_call;
+  PERFORM fn_suspend_procedure_call(v_call, '{"step":"plain","input":1}');
+  SELECT * INTO c FROM outbound_calls WHERE task_id = t ORDER BY created_at DESC LIMIT 1;
+  ok := c.request_body->>'model' = 'task-m' AND NOT c.request_body ? 'response_format';
+  PERFORM fn_set_procedure_step(p, 'plain', 'Say.', NULL, NULL, '{"provider":"zz18_p","model":"step-m"}');
+  UPDATE procedure_calls SET status = 'in_flight' WHERE call_id = v_call;
+  PERFORM fn_suspend_procedure_call(v_call, '{"step":"plain","input":2}');
+  ok := ok AND EXISTS (SELECT 1 FROM outbound_calls WHERE task_id = t AND request_body->>'model' = 'step-m');
+  v := v || jsonb_build_array(jsonb_build_object('name', 'a_step_uses_its_own_model_or_the_tasks', 'ok', ok));
+
+  -- A forged request is checked again; the number of inputs is limited.
+  UPDATE procedure_calls SET status = 'in_flight' WHERE call_id = v_call;
+  PERFORM fn_suspend_procedure_call(v_call, '{"step":"nope","input":1}');
+  ok := EXISTS (SELECT 1 FROM execution_logs WHERE task_id = t AND role = 'error' AND content::text LIKE '%no step%nope%');
+  UPDATE tasks SET status = 'running' WHERE task_id = t;
+  PERFORM fn_set_procedure_step(p, 'plain', 'Say.', NULL, 2);
+  UPDATE procedure_calls SET status = 'in_flight' WHERE call_id = v_call;
+  PERFORM fn_suspend_procedure_call(v_call, '{"step":"plain","input":3}');
+  ok := ok AND EXISTS (SELECT 1 FROM execution_logs WHERE task_id = t AND role = 'error' AND content::text LIKE '%more than 2 different inputs%');
+  v := v || jsonb_build_array(jsonb_build_object('name', 'a_runs_requests_are_checked_and_limited', 'ok', ok));
+
+  -- The approval a person gave covers the steps as they were.
+  SELECT to_jsonb(q) INTO r FROM procedure_calls q WHERE q.call_id = v_call;
+  v_request := local_execution_scope('procedure_calls', r);
+  PERFORM fn_set_procedure_step(p, 'plain', 'Say something else.');
+  ok := local_execution_scope('procedure_calls', r) IS DISTINCT FROM v_request;
+  v := v || jsonb_build_array(jsonb_build_object('name', 'a_changed_step_needs_a_new_approval', 'ok', ok));
+
+  -- An agent's role may ask, and see nothing of the machinery.
+  ok := has_function_privilege('sandbox', 'allgres_private.fn_infer(text,jsonb)', 'EXECUTE')
+    AND NOT has_function_privilege('sandbox', 'allgres_public.fn_suspend_procedure_call(uuid,jsonb)', 'EXECUTE')
+    AND NOT has_table_privilege('sandbox', 'allgres_private.procedure_waits', 'SELECT')
+    AND NOT has_table_privilege('sandbox', 'allgres_private.procedure_steps', 'SELECT');
+  v := v || jsonb_build_array(jsonb_build_object('name', 'an_agent_role_can_only_call_fn_infer', 'ok', ok));
   RETURN v;
 END;
 $fn$;

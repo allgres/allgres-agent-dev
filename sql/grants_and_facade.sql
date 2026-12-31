@@ -364,6 +364,7 @@ GRANT EXECUTE ON FUNCTION allgres_public.fn_claim_procedure_builds(int) TO worke
 GRANT EXECUTE ON FUNCTION allgres_public.fn_complete_procedure_build(uuid, boolean, text) TO worker;
 GRANT EXECUTE ON FUNCTION allgres_public.fn_claim_procedure_calls(int) TO worker;
 GRANT EXECUTE ON FUNCTION allgres_public.fn_complete_procedure_call(uuid, boolean, jsonb, text) TO worker;
+GRANT EXECUTE ON FUNCTION allgres_public.fn_suspend_procedure_call(uuid, jsonb) TO worker;
 GRANT EXECUTE ON FUNCTION allgres_public.fn_claim_oauth(int) TO worker;
 GRANT EXECUTE ON FUNCTION allgres_public.fn_complete_oauth(uuid, int, text) TO worker;
 GRANT EXECUTE ON FUNCTION allgres_public.fn_claim_agent_embedding(int) TO worker;
@@ -387,6 +388,9 @@ GRANT EXECUTE ON FUNCTION allgres_public.fn_run_sandboxed_sql(text) TO sandbox;
 -- its own definition (sql/control_plane.sql) and allgres_llm_admin's own
 -- role comment for why it needs a narrow owner rather than allgres_owner.
 GRANT EXECUTE ON FUNCTION allgres_private.fn_llm_complete(jsonb, jsonb) TO sandbox;
+-- fn_infer (sql/procedure_infer.sql): the same reach from a procedure body, but
+-- it only reads stored answers and stops the run; it sends nothing itself.
+GRANT EXECUTE ON FUNCTION allgres_private.fn_infer(text, jsonb) TO sandbox;
 -- fn_selftest itself runs as allgres_owner and exercises fn_llm_complete's
 -- own fail-closed validation directly (a real network round trip is
 -- proved live instead, same distinction run_procedure's own build/call
@@ -2332,6 +2336,7 @@ BEGIN
           )
           FROM allgres_private.procedures p WHERE p.procedure_id = v_id
         ),
+        'steps', allgres_private.procedure_steps_json(v_id),
         'history', COALESCE((
           SELECT jsonb_agg(jsonb_build_object(
             'generation', h.generation, 'content', h.content, 'body', h.body, 'changed_at', h.changed_at
@@ -2352,6 +2357,17 @@ BEGIN
         CASE WHEN p_request ? 'is_active' THEN (p_request->>'is_active')::boolean ELSE NULL END,
         p_request->>'body'
       );
+
+    WHEN 'procedures.steps.save' THEN
+      PERFORM allgres_private.require_admin_if_accounts_exist(p_request->>'session_token');
+      RETURN allgres_public.fn_set_procedure_step(
+        (p_request->>'procedure_id')::uuid, p_request->>'step', p_request->>'instructions',
+        p_request->'answer_format', NULLIF(p_request->>'max_inputs', '')::int, p_request->'llm_config'
+      );
+
+    WHEN 'procedures.steps.delete' THEN
+      PERFORM allgres_private.require_admin_if_accounts_exist(p_request->>'session_token');
+      RETURN allgres_public.fn_delete_procedure_step((p_request->>'procedure_id')::uuid, p_request->>'step');
 
     WHEN 'procedures.rollback' THEN
       PERFORM allgres_private.require_admin_if_accounts_exist(p_request->>'session_token');
