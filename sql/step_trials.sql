@@ -24,11 +24,14 @@ CREATE TABLE allgres_private.step_cases (
   person_correct boolean,
   person_user_id uuid REFERENCES allgres_private.users(user_id) ON DELETE SET NULL,
   created_at     timestamptz NOT NULL DEFAULT now(),
+  -- One answer in ten of a step without a check function is put to a person.
+  ask_person     boolean NOT NULL DEFAULT false,
   updated_at     timestamptz NOT NULL DEFAULT now(),
   UNIQUE (procedure_id, step, input_hash),
   FOREIGN KEY (procedure_id, step) REFERENCES allgres_private.procedure_steps ON DELETE CASCADE
 );
 CREATE INDEX step_cases_recent_idx ON allgres_private.step_cases (procedure_id, step, updated_at DESC);
+CREATE INDEX step_cases_ask_idx ON allgres_private.step_cases (procedure_id, step) WHERE ask_person AND person_correct IS NULL;
 CREATE INDEX step_cases_task_idx ON allgres_private.step_cases (task_id);
 
 CREATE TABLE allgres_private.step_trials (
@@ -46,6 +49,12 @@ CREATE TABLE allgres_private.step_trials (
   cases        int NOT NULL CHECK (cases BETWEEN 5 AND 200),
   max_cost_usd numeric NOT NULL CHECK (max_cost_usd > 0),
   started_by   uuid REFERENCES allgres_private.users(user_id) ON DELETE SET NULL,
+  -- The trial whose model was taken off again: this one goes on with the models
+  -- above it, on what is left of the same money.
+  follows      uuid REFERENCES allgres_private.step_trials(trial_id) ON DELETE SET NULL,
+  -- The prices of all models when it started, or when a person last said "not
+  -- now": what differs from them is news (step_new_models).
+  known        jsonb NOT NULL DEFAULT '{}'::jsonb,
   -- An ended trial is news on Home until someone has opened the step.
   seen         boolean NOT NULL DEFAULT false,
   created_at   timestamptz NOT NULL DEFAULT now(),
@@ -102,7 +111,7 @@ CREATE INDEX step_trial_answers_case_idx ON allgres_private.step_trial_answers (
 -- no trial used are kept.
 CREATE FUNCTION allgres_private.record_step_case(p_wait uuid, p_answer jsonb)
 RETURNS void LANGUAGE plpgsql SET search_path = allgres_private, pg_temp AS $fn$
-DECLARE w procedure_waits%ROWTYPE; c procedure_calls%ROWTYPE;
+DECLARE w procedure_waits%ROWTYPE; c procedure_calls%ROWTYPE; v_since int;
 BEGIN
   SELECT * INTO STRICT w FROM procedure_waits WHERE wait_id = p_wait;
   SELECT * INTO STRICT c FROM procedure_calls WHERE call_id = w.call_id;
@@ -114,6 +123,15 @@ BEGIN
     SELECT x.case_id FROM step_cases x WHERE x.procedure_id = c.procedure_id AND x.step = w.step
       AND x.person_correct IS NULL AND x.expected IS NULL ORDER BY x.updated_at DESC OFFSET 200)
     AND NOT EXISTS (SELECT 1 FROM step_trial_answers a WHERE a.case_id = s.case_id);
+  -- Nothing but a person can tell a wrong answer of such a step.
+  UPDATE procedure_steps s SET since_asked = since_asked + 1 FROM procedures p
+  WHERE s.procedure_id = c.procedure_id AND s.step = w.step AND s.check_function_id IS NULL AND p.procedure_id = s.procedure_id AND NOT p.is_draft
+  RETURNING s.since_asked INTO v_since;
+  IF v_since >= 10 THEN
+    UPDATE step_cases SET ask_person = true WHERE procedure_id = c.procedure_id AND step = w.step AND input_hash = w.input_hash
+      AND person_correct IS NULL AND expected IS NULL AND NOT ask_person;
+    IF FOUND THEN UPDATE procedure_steps SET since_asked = 0 WHERE procedure_id = c.procedure_id AND step = w.step; END IF;
+  END IF;
 EXCEPTION WHEN OTHERS THEN
   -- Keeping a case must never stop the run.
   PERFORM audit('procedures.steps.case_failed', jsonb_build_object('wait_id', p_wait, 'error', left(SQLERRM, 300)));
@@ -180,6 +198,7 @@ BEGIN
         CASE WHEN c.person_correct IS NULL THEN '{}'::jsonb ELSE '{"changed_mind":true}'::jsonb END);
     END IF;
   END IF;
+  IF p_correct IS false THEN PERFORM review_step_model(p_procedure_id, p_step); END IF;
   RETURN jsonb_build_object('ok', true, 'case_id', v_id);
 END;
 $fn$;
@@ -265,19 +284,22 @@ BEGIN
   v_tokens := step_usual_tokens(p_procedure_id, p_step);
   SELECT llm_call_cost(provider_id, v_own->>'model', v_tokens) INTO v_own_cost FROM llm_providers WHERE name = v_own->>'provider';
   UPDATE step_trials SET seen = true WHERE procedure_id = p_procedure_id AND step = p_step AND status <> 'running' AND NOT seen;
+  UPDATE procedure_steps SET slipped = slipped || '{"seen":true}' WHERE procedure_id = p_procedure_id AND step = p_step AND NOT slipped ? 'seen';
   RETURN jsonb_build_object('ok', true, 'procedure_id', p_procedure_id, 'procedure', (SELECT name FROM procedures WHERE procedure_id = p_procedure_id),
     'step', s.step, 'instructions', s.instructions, 'answer_format', s.answer_format,
     'check_function', (SELECT name FROM functions WHERE function_id = s.check_function_id),
     'agents', COALESCE(v_agents, '[]'::jsonb), 'agent_id', v_agent,
     'own', jsonb_build_object('provider', v_own->>'provider', 'model', v_own->>'model', 'est_cost', v_own_cost),
-    'assigned', s.assigned, 'assigned_at', s.assigned_at,
+    'assigned', s.assigned, 'assigned_at', s.assigned_at, 'slipped', s.slipped,
+    'new_models', step_new_models(p_procedure_id, p_step), 'rule', step_rule(p_procedure_id, p_step),
     'usable_cases', (SELECT count(*) FROM step_usable_cases(p_procedure_id, p_step)),
     'cases', COALESCE((SELECT jsonb_agg(jsonb_build_object('case_id', c.case_id, 'expected', c.expected,
         -- Enough to read; an input can be 200000 characters.
         'input', left(CASE WHEN jsonb_typeof(c.input) = 'string' THEN c.input #>> '{}' ELSE c.input::text END, 1500),
         'answer', left(CASE WHEN jsonb_typeof(c.answer) = 'string' THEN c.answer #>> '{}' ELSE c.answer::text END, 1500),
-        'person_correct', c.person_correct, 'written', c.task_id IS NULL, 'at', c.updated_at) ORDER BY c.updated_at DESC)
-      FROM (SELECT * FROM step_cases WHERE procedure_id = p_procedure_id AND step = p_step ORDER BY updated_at DESC LIMIT 100) c), '[]'::jsonb),
+        'person_correct', c.person_correct, 'written', c.task_id IS NULL, 'at', c.updated_at,
+        'ask', c.ask_person AND c.person_correct IS NULL) ORDER BY c.ask_person AND c.person_correct IS NULL DESC, c.updated_at DESC)
+      FROM (SELECT * FROM step_cases WHERE procedure_id = p_procedure_id AND step = p_step ORDER BY ask_person AND person_correct IS NULL DESC, updated_at DESC LIMIT 100) c), '[]'::jsonb),
     -- Models that could be tried, the cheapest first; no price, no trial.
     'candidates', COALESCE((SELECT jsonb_agg(jsonb_build_object('provider', p.name, 'model', m.model, 'est_cost', x.cost,
         'issue', CASE WHEN x.cost IS NULL THEN 'no_price' WHEN x.cost >= v_own_cost THEN 'not_cheaper'
@@ -322,8 +344,9 @@ BEGIN
   SELECT llm_call_cost(provider_id, v_own->>'model', v_tokens) INTO v_own_cost FROM llm_providers WHERE name = v_own->>'provider';
   IF v_own_cost IS NULL THEN RAISE EXCEPTION 'set a price for the model in use (%) first', COALESCE(v_own->>'model', 'none') USING ERRCODE = 'P0001'; END IF;
 
-  INSERT INTO step_trials (procedure_id, step, agent_id, cases, max_cost_usd, started_by)
-  VALUES (p_procedure_id, p_step, p_agent, v_cases, v_money, p_user) RETURNING trial_id INTO v_trial;
+  UPDATE procedure_steps SET slipped = NULL WHERE procedure_id = p_procedure_id AND step = p_step;
+  INSERT INTO step_trials (procedure_id, step, agent_id, cases, max_cost_usd, started_by, known)
+  VALUES (p_procedure_id, p_step, p_agent, v_cases, v_money, p_user, model_prices()) RETURNING trial_id INTO v_trial;
   INSERT INTO step_trial_models (trial_id, position, provider, model, llm_config, est_cost, status)
   VALUES (v_trial, 0, v_own->>'provider', v_own->>'model', v_own, v_own_cost, 'running');
   FOR r IN SELECT DISTINCT e->>'provider' AS provider, e->>'model' AS model FROM jsonb_array_elements(p_models) e LOOP
@@ -602,7 +625,7 @@ BEGIN
   FOR v_trial IN SELECT trial_id FROM step_trials WHERE procedure_id = p_procedure_id AND step = p_step AND status = 'running' LOOP
     PERFORM end_step_trial(v_trial, 'stopped', p_reason);
   END LOOP;
-  UPDATE procedure_steps SET assigned = NULL, assigned_at = NULL WHERE procedure_id = p_procedure_id AND step = p_step;
+  UPDATE procedure_steps SET assigned = NULL, assigned_at = NULL, slipped = NULL WHERE procedure_id = p_procedure_id AND step = p_step;
 END;
 $fn$;
 
@@ -615,6 +638,142 @@ BEGIN
   PERFORM audit('procedures.steps.unassign', jsonb_build_object('procedure_id', p_procedure_id, 'step', p_step));
   RETURN jsonb_build_object('ok', true);
 END;
+$fn$;
+
+-- ---------------------------------------------------------------------------
+-- Keeping it right (docs/adaptive-execution.md, 6.3)
+-- ---------------------------------------------------------------------------
+
+-- Three wrong answers in the assigned model's last twenty, or in the last twenty
+-- a person judged, take it off the step. The original model does the step from
+-- then on, while the models above it that were approved with it are tried, on
+-- the money that trial left over. No more is approved than that.
+CREATE FUNCTION allgres_private.review_step_model(p_procedure_id uuid, p_step text)
+RETURNS void LANGUAGE plpgsql SET search_path = allgres_private, allgres_public, pg_temp AS $fn$
+DECLARE s procedure_steps%ROWTYPE; t step_trials%ROWTYPE; v_wrong int; v_of int; v_position int; v_models jsonb; v_left numeric; v_new uuid; v_note text;
+BEGIN
+  SELECT * INTO s FROM procedure_steps WHERE procedure_id = p_procedure_id AND step = p_step FOR UPDATE;
+  IF s.assigned IS NULL THEN RETURN; END IF;
+  WITH w AS (
+    SELECT x.created_at, x.wait_id, NOT x.assigned_ok OR c.person_correct IS false AS wrong, c.person_correct IS NOT NULL AS judged
+    FROM procedure_waits x JOIN procedure_calls k USING (call_id)
+    LEFT JOIN step_cases c ON c.procedure_id = k.procedure_id AND c.step = x.step AND c.input_hash = x.input_hash AND c.answer = x.answer AND x.assigned_ok
+    WHERE k.procedure_id = p_procedure_id AND x.step = p_step AND x.assigned_ok IS NOT NULL AND x.created_at >= s.assigned_at),
+  n AS (
+    SELECT count(*) FILTER (WHERE wrong) AS wrong, count(*) AS runs FROM (SELECT wrong FROM w ORDER BY created_at DESC, wait_id LIMIT 20) a
+    UNION ALL
+    SELECT count(*) FILTER (WHERE wrong), count(*) FROM (SELECT wrong FROM w WHERE judged ORDER BY created_at DESC, wait_id LIMIT 20) b)
+  SELECT wrong, runs INTO v_wrong, v_of FROM n ORDER BY wrong DESC, runs LIMIT 1;
+  IF v_wrong < 3 THEN RETURN; END IF;
+  UPDATE procedure_steps SET assigned = NULL, assigned_at = NULL WHERE procedure_id = p_procedure_id AND step = p_step;
+
+  SELECT x.* INTO t FROM step_trials x JOIN step_trial_models m USING (trial_id)
+  WHERE x.procedure_id = p_procedure_id AND x.step = p_step AND x.status = 'assigned' AND m.position > 0 AND m.status = 'passed'
+    AND m.provider = s.assigned->>'provider' AND m.model = s.assigned->>'model' ORDER BY x.created_at DESC LIMIT 1;
+  SELECT position INTO v_position FROM step_trial_models WHERE trial_id = t.trial_id AND status = 'passed' AND position > 0;
+  SELECT jsonb_agg(jsonb_build_object('provider', provider, 'model', model)) INTO v_models FROM step_trial_models WHERE trial_id = t.trial_id AND position > v_position;
+  v_left := t.max_cost_usd - (SELECT COALESCE(sum(cost_usd), 0) FROM step_trial_answers WHERE trial_id = t.trial_id);
+  IF v_models IS NULL THEN v_note := 'no other approved model';
+  ELSIF v_left <= 0 THEN v_note := 'the budget is used up';
+  ELSE
+    BEGIN
+      v_new := (fn_step_trial_start(p_procedure_id, p_step, t.agent_id, v_models, t.cases, v_left, t.started_by)->>'trial_id')::uuid;
+      UPDATE step_trials SET follows = t.trial_id, known = t.known WHERE trial_id = v_new;
+    EXCEPTION WHEN raise_exception THEN v_note := SQLERRM; END;
+  END IF;
+  UPDATE procedure_steps SET slipped = s.assigned || jsonb_build_object('wrong', v_wrong, 'of', v_of, 'at', now(), 'trying', v_new IS NOT NULL, 'note', v_note)
+  WHERE procedure_id = p_procedure_id AND step = p_step;
+  PERFORM audit('procedures.steps.slipped', jsonb_build_object('procedure_id', p_procedure_id, 'step', p_step, 'model', s.assigned,
+    'wrong', v_wrong, 'of', v_of, 'trial_id', v_new, 'note', v_note));
+END;
+$fn$;
+
+CREATE FUNCTION allgres_private.model_prices()
+RETURNS jsonb LANGUAGE sql STABLE SET search_path = allgres_private, pg_temp AS $fn$
+  SELECT COALESCE(jsonb_object_agg(p.name || ' / ' || m.model, jsonb_build_array(x.input_price_per_1k, x.output_price_per_1k)), '{}'::jsonb)
+  FROM llm_models m JOIN llm_providers p USING (provider_id) JOIN llm_model_prices x USING (provider_id, model)
+  WHERE p.purpose = 'chat' AND p.is_enabled AND m.is_enabled
+$fn$;
+
+-- Models that became cheaper than the step's since its last trial: new ones, or
+-- because a price changed. Said only: none is asked before a person starts a
+-- trial. One that was wrong on this step is no news again.
+CREATE FUNCTION allgres_private.step_new_models(p_procedure_id uuid, p_step text)
+RETURNS jsonb LANGUAGE plpgsql STABLE SET search_path = allgres_private, pg_temp AS $fn$
+DECLARE t step_trials%ROWTYPE; v_own jsonb; v_now jsonb; v_prices jsonb; v_tokens jsonb; v_cost numeric; v_key text;
+BEGIN
+  SELECT * INTO t FROM step_trials WHERE procedure_id = p_procedure_id AND step = p_step ORDER BY created_at DESC, (status = 'running') DESC LIMIT 1;
+  IF t.trial_id IS NULL OR t.status = 'running' THEN RETURN '[]'; END IF;
+  v_prices := model_prices();
+  IF v_prices = t.known THEN RETURN '[]'; END IF;
+  v_own := step_own_model(p_procedure_id, p_step, t.agent_id);
+  v_now := COALESCE((SELECT assigned FROM procedure_steps WHERE procedure_id = p_procedure_id AND step = p_step), v_own);
+  v_key := (v_now->>'provider') || ' / ' || (v_now->>'model');
+  v_tokens := step_usual_tokens(p_procedure_id, p_step);
+  SELECT llm_call_cost(provider_id, v_now->>'model', v_tokens) INTO v_cost FROM llm_providers WHERE name = v_now->>'provider';
+  -- Home asks this for every step: what did not change is left out before anything is worked out.
+  RETURN COALESCE((WITH changed AS MATERIALIZED (SELECT key FROM jsonb_each(v_prices) e
+      WHERE e.value IS DISTINCT FROM t.known->e.key OR v_prices->v_key IS DISTINCT FROM t.known->v_key),
+    c AS MATERIALIZED (SELECT m.provider_id, m.model FROM llm_models m JOIN llm_providers p USING (provider_id) JOIN changed ON changed.key = p.name || ' / ' || m.model)
+    SELECT jsonb_agg(jsonb_build_object('provider', p.name, 'model', m.model, 'est_cost', x.cost) ORDER BY x.cost, p.name, m.model)
+    FROM c m JOIN llm_providers p USING (provider_id) CROSS JOIN LATERAL (
+      SELECT llm_call_cost(p.provider_id, m.model, v_tokens) AS cost OFFSET 0) x
+    WHERE x.cost < v_cost AND (p.name, m.model) IS DISTINCT FROM (v_own->>'provider', v_own->>'model')
+      AND agent_model_issue(t.agent_id, p.name, m.model) IS NULL
+      AND NOT EXISTS (SELECT 1 FROM step_trial_models o JOIN step_trials z USING (trial_id) JOIN procedure_steps s USING (procedure_id, step)
+        WHERE z.procedure_id = p_procedure_id AND z.step = p_step AND z.created_at >= s.updated_at
+          AND o.provider = p.name AND o.model = m.model AND o.status IN ('failed', 'unclear'))), '[]'::jsonb);
+END;
+$fn$;
+
+-- "Not now": what there is today is no news any more.
+CREATE FUNCTION allgres_public.fn_step_dismiss_models(p_procedure_id uuid, p_step text)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = allgres_private, pg_temp AS $fn$
+BEGIN
+  UPDATE step_trials SET known = model_prices() WHERE trial_id = (
+    SELECT trial_id FROM step_trials WHERE procedure_id = p_procedure_id AND step = p_step ORDER BY created_at DESC, (status = 'running') DESC LIMIT 1);
+  IF NOT FOUND THEN RAISE EXCEPTION 'step not found' USING ERRCODE = 'P0001'; END IF;
+  RETURN jsonb_build_object('ok', true);
+END;
+$fn$;
+
+-- A simple rule that gives every one of the last answers, from at least 20
+-- different inputs, or NULL. Then the step may not need a model. Looked for:
+--   constant  the answer is always the same
+--   copied    it is one field of the input
+--   field     it follows from the value of one field, each value seen about four times or more
+CREATE FUNCTION allgres_private.step_rule(p_procedure_id uuid, p_step text)
+RETURNS jsonb LANGUAGE sql STABLE SET search_path = allgres_private, pg_temp AS $fn$
+  WITH c AS (
+    SELECT * FROM (SELECT case_id, input, CASE WHEN person_correct IS false THEN expected ELSE answer END AS answer
+      FROM step_cases WHERE procedure_id = p_procedure_id AND step = p_step AND answer IS NOT NULL ORDER BY updated_at DESC LIMIT 200) x WHERE answer IS NOT NULL),
+  n AS (SELECT count(*) AS n, count(DISTINCT answer) AS answers, min(answer::text)::jsonb AS one FROM c),
+  f AS (
+    SELECT e.key, bool_and(e.value = c.answer) AS copied, count(DISTINCT e.value) AS vals
+    FROM c CROSS JOIN LATERAL jsonb_each(CASE WHEN jsonb_typeof(c.input) = 'object' THEN c.input ELSE '{}'::jsonb END) e
+    WHERE jsonb_typeof(e.value) IN ('string', 'number', 'boolean')
+    GROUP BY e.key HAVING count(*) = (SELECT n FROM n) AND (bool_and(e.value = c.answer)
+      OR count(DISTINCT e.value) * 4 <= count(*) AND count(DISTINCT e.value) = count(DISTINCT jsonb_build_array(e.value, c.answer))))
+  SELECT CASE WHEN n.n < 20 THEN NULL
+    WHEN n.answers = 1 THEN jsonb_build_object('kind', 'constant', 'cases', n.n, 'answer', n.one)
+    ELSE (SELECT jsonb_build_object('kind', CASE WHEN copied THEN 'copied' ELSE 'field' END, 'cases', n.n, 'field', key, 'values', vals)
+          FROM f ORDER BY copied DESC, vals, key LIMIT 1) END FROM n
+$fn$;
+
+-- What Home says about steps: a model taken off, cheaper ones to try, and
+-- answers that wait for a person.
+CREATE FUNCTION allgres_private.step_news()
+RETURNS jsonb LANGUAGE sql STABLE SET search_path = allgres_private, pg_temp AS $fn$
+  SELECT COALESCE(jsonb_agg(x.o ORDER BY x.name, x.step, x.what), '[]'::jsonb) FROM (
+    SELECT p.name, s.step, n.what, jsonb_build_object('procedure_id', s.procedure_id, 'procedure', p.name, 'step', s.step, 'what', n.what, 'count', n.count, 'model', n.model) AS o
+    FROM procedure_steps s JOIN procedures p USING (procedure_id) CROSS JOIN LATERAL (
+      SELECT 'slipped' AS what, (s.slipped->>'wrong')::bigint AS count, s.slipped->>'model' AS model WHERE s.slipped IS NOT NULL AND NOT s.slipped ? 'seen'
+      UNION ALL
+      SELECT 'ask', count(*), NULL FROM step_cases c WHERE c.procedure_id = s.procedure_id AND c.step = s.step AND c.ask_person AND c.person_correct IS NULL HAVING count(*) > 0
+      UNION ALL
+      SELECT 'new_models', jsonb_array_length(m), m->0->>'model' FROM (SELECT step_new_models(s.procedure_id, s.step) AS m
+        WHERE EXISTS (SELECT 1 FROM step_trials t WHERE t.procedure_id = s.procedure_id AND t.step = s.step) OFFSET 0) y WHERE m <> '[]'::jsonb) n
+    WHERE NOT p.is_draft) x
 $fn$;
 
 SELECT pg_catalog.pg_extension_config_dump('allgres_private.step_cases', '');

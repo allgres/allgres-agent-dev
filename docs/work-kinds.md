@@ -95,7 +95,7 @@ the [creator](creator.md) write the procedure: open the kind of work and press
 4. **Written again.** Once by itself if the trial found something broken or wrong
    and no person has judged a run yet; otherwise only when a person asks, with a
    note if they like. All runs are tried again.
-5. **Approved.** Possible once enough runs the creator had not seen are right (10
+5. **Approved.** Possible once enough runs the creator had not seen are right (30
    by default, 3 to 100) and none is wrong or open. From the next run on the
    schedule runs the procedure; a run it cannot do goes to the agent
    ([handing over](procedures.md#handing-over-fallback-true)).
@@ -108,8 +108,25 @@ writing are paid from the draft's budget (1 dollar by default). Nothing more is
 started once it is spent; a call already on its way can go a little over. Calls
 of a model without a price cannot be counted.
 
-If the schedule's goal or agent is changed, the draft cannot be approved until it
-is written again. An approved procedure stays read-only until an administrator
+### After the approval
+
+- **Something it was proven under changes**: the schedule's goal or agent, the
+  agent's instructions or permissions, or the kind's answer format or check
+  function. From the next run on the agent does the work again; Home and the kind
+  of work say what changed. **Try it again** starts a new proof with its own
+  budget: only runs under today's goal, agent and instructions count, and a
+  person approves the procedure once more. Changing it back also ends it.
+  The permissions for procedures approved this way are not counted as a change.
+- **One run in 20 is done by the agent**, as before the approval, and the
+  procedure does the same work beside it, only reading. This finds answers that
+  are wrong without an error. A difference is for a person to judge. The work
+  itself is done once. A procedure that may write is not compared.
+- **It leaves 3 or more of its last 20 runs to the agent**: Home says so, and the
+  kind of work lists the reasons. This goes for any procedure of a schedule that
+  is a kind of work. The count starts again when the procedure is changed.
+
+If the schedule's goal or agent is changed while a draft is open, it cannot be
+approved until it is written again. An approved procedure stays read-only until an administrator
 clears **Read only** in its editor. To go back, choose the agent under **Do it
 with** in the schedule.
 

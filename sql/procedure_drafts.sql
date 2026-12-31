@@ -21,12 +21,14 @@ CREATE TABLE allgres_private.procedure_drafts (
   goal         text NOT NULL,
   attempt      int NOT NULL DEFAULT 0,
   -- How many runs the writer did not see have to come out right.
-  needed       int NOT NULL DEFAULT 10 CHECK (needed BETWEEN 3 AND 100),
+  needed       int NOT NULL DEFAULT 30 CHECK (needed BETWEEN 3 AND 100),
   max_cost_usd numeric NOT NULL DEFAULT 1 CHECK (max_cost_usd > 0),
   -- The model that writes: a system agent has none of its own on a new install.
   writer       jsonb NOT NULL,
   started_by   uuid REFERENCES allgres_private.users(user_id) ON DELETE SET NULL,
   decided_by   uuid REFERENCES allgres_private.users(user_id) ON DELETE SET NULL,
+  -- What the approval stands on (draft_basis). NULL while it is open.
+  basis        jsonb,
   created_at   timestamptz NOT NULL DEFAULT now(),
   updated_at   timestamptz NOT NULL DEFAULT now()
 );
@@ -39,9 +41,12 @@ CREATE TABLE allgres_private.procedure_draft_runs (
   task_id       uuid NOT NULL REFERENCES allgres_private.tasks(task_id) ON DELETE CASCADE,
   -- The writer was given this run to learn from, so it proves nothing.
   shown         boolean NOT NULL DEFAULT false,
+  -- After the approval: one of the runs the agent still does, to compare.
+  sample        boolean NOT NULL DEFAULT false,
   -- Not tried right after the agent's run: the data may have changed since.
   past          boolean NOT NULL DEFAULT true,
-  status        text NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'running', 'checking', 'done')),
+  -- agent: a sample the agent is still at.
+  status        text NOT NULL DEFAULT 'queued' CHECK (status IN ('agent', 'queued', 'running', 'checking', 'done')),
   trial_task_id uuid REFERENCES allgres_private.tasks(task_id) ON DELETE SET NULL,
   -- When the check function was started; NULL while it waits.
   check_at      timestamptz,
@@ -56,6 +61,8 @@ CREATE TABLE allgres_private.procedure_draft_runs (
   UNIQUE (draft_id, task_id)
 );
 CREATE INDEX procedure_draft_runs_trial_idx ON allgres_private.procedure_draft_runs (trial_task_id);
+CREATE INDEX procedure_draft_runs_task_idx ON allgres_private.procedure_draft_runs (task_id);
+CREATE INDEX procedure_draft_runs_open_idx ON allgres_private.procedure_draft_runs (draft_id) WHERE status IN ('queued', 'running');
 
 -- Every task a draft caused, for its cost and so that none counts as work.
 CREATE TABLE allgres_private.procedure_draft_tasks (
@@ -84,8 +91,32 @@ RETURNS jsonb LANGUAGE sql STABLE SET search_path = allgres_private, pg_temp AS 
         FROM procedure_draft_runs WHERE draft_id = p_draft) x
 $fn$;
 
+-- What a procedure was proven under. Any part of it changing ends the proof.
+-- Procedures made this way are left out of the permissions: approving one for
+-- another schedule of the same agent must not undo this one.
+CREATE FUNCTION allgres_private.draft_basis(p_kind uuid)
+RETURNS jsonb LANGUAGE sql STABLE SET search_path = allgres_private, pg_temp AS $fn$
+  SELECT jsonb_build_object('goal', md5(s.goal), 'agent', s.agent_id,
+    'instructions', (SELECT md5(system_prompt) FROM policies WHERE agent_id = s.agent_id),
+    'permissions', (SELECT md5(string_agg(resource_type || ':' || resource_ref, E'\n' ORDER BY resource_type, resource_ref)) FROM permissions WHERE agent_id = s.agent_id
+      AND NOT (resource_type = 'procedure' AND resource_ref IN (SELECT p.name FROM procedures p JOIN procedure_drafts USING (procedure_id)))),
+    'criteria', md5(jsonb_build_array(k.answer_format, k.check_function_id, (SELECT body FROM functions WHERE function_id = k.check_function_id))::text))
+  FROM work_kinds k JOIN schedules s USING (schedule_id) WHERE k.kind_id = p_kind
+$fn$;
+
+-- The parts that changed since the approval, while the schedule still has the
+-- procedure; empty when none did.
+CREATE FUNCTION allgres_private.draft_changed(d allgres_private.procedure_drafts)
+RETURNS text[] LANGUAGE sql STABLE SET search_path = allgres_private, pg_temp AS $fn$
+  SELECT COALESCE(array_agg(b.key ORDER BY b.key), '{}') FROM jsonb_each(draft_basis(d.kind_id)) b
+  WHERE d.status = 'approved' AND d.basis IS NOT NULL AND b.value IS DISTINCT FROM d.basis->b.key
+    AND EXISTS (SELECT 1 FROM work_kinds k JOIN schedules s USING (schedule_id) WHERE k.kind_id = d.kind_id AND s.procedure_id = d.procedure_id)
+$fn$;
+
 -- What the draft is waiting for, in one word:
 --   writing, failed, approved, discarded   as stored
+--   changed  approved, but what it was proven under changed: the agent does the work
+--   differs  approved, but in a sample it did not do what the agent did
 --   budget   the money is used up          wrong    it is not right: ask for another
 --   judge    a person has to say           trying   runs are being compared
 --   waiting  all right so far, but too few runs    ready    it can be approved
@@ -93,6 +124,15 @@ CREATE FUNCTION allgres_private.draft_state(d allgres_private.procedure_drafts)
 RETURNS text LANGUAGE plpgsql STABLE SET search_path = allgres_private, pg_temp AS $fn$
 DECLARE c jsonb;
 BEGIN
+  IF d.status = 'approved' THEN
+    -- The schedule may have been given to something else since.
+    RETURN CASE WHEN NOT EXISTS (SELECT 1 FROM work_kinds k JOIN schedules s USING (schedule_id) WHERE k.kind_id = d.kind_id AND s.procedure_id = d.procedure_id) THEN 'approved'
+      WHEN cardinality(draft_changed(d)) > 0 THEN 'changed'
+      WHEN EXISTS (SELECT 1 FROM procedure_draft_runs r JOIN procedures p ON p.procedure_id = d.procedure_id
+        WHERE r.draft_id = d.draft_id AND r.sample AND r.status = 'done' AND r.created_at >= p.updated_at
+          AND COALESCE(r.person, r.outcome) IN ('wrong', 'error', 'open')) THEN 'differs'
+      ELSE 'approved' END;
+  END IF;
   IF d.status <> 'trying' THEN RETURN d.status; END IF;
   c := draft_counts(d.draft_id);
   RETURN CASE
@@ -113,8 +153,8 @@ RETURNS jsonb LANGUAGE sql STABLE SET search_path = allgres_private, pg_temp AS 
     -- The writer worked from something else than what the schedule does now.
     'outdated', (d.agent_id, d.goal) IS DISTINCT FROM (sc.agent_id, sc.goal),
     'steps', CASE WHEN d.procedure_id IS NULL THEN '[]'::jsonb ELSE procedure_steps_json(d.procedure_id) END,
-    'counts', draft_counts(d.draft_id),
-    'runs', COALESCE((SELECT jsonb_agg(jsonb_build_object('task_id', r.task_id, 'shown', r.shown, 'past', r.past, 'status', r.status,
+    'counts', draft_counts(d.draft_id), 'changed', to_jsonb(draft_changed(d)), 'may_write', NOT p.read_only,
+    'runs', COALESCE((SELECT jsonb_agg(jsonb_build_object('task_id', r.task_id, 'shown', r.shown, 'past', r.past, 'sample', r.sample, 'status', r.status,
         'outcome', r.outcome, 'person', r.person, 'reason', r.reason, 'answer', left(r.answer, 4000), 'finished_at', w.finished_at,
         'agent_answer', left(COALESCE(w.expected, t.output->>'answer'), 4000)) ORDER BY w.finished_at DESC)
       FROM procedure_draft_runs r JOIN tasks t USING (task_id) JOIN work_results w ON w.kind_id = d.kind_id AND w.task_id = r.task_id
@@ -246,7 +286,7 @@ BEGIN
   IF v_class = 'varies' THEN RAISE EXCEPTION 'the runs take different steps each time, so an agent should keep doing this work' USING ERRCODE = 'P0001'; END IF;
   IF v_class = 'agent' THEN RAISE EXCEPTION 'some steps of this work only an agent can take so far' USING ERRCODE = 'P0001'; END IF;
   INSERT INTO procedure_drafts (kind_id, agent_id, goal, needed, max_cost_usd, writer, started_by)
-  VALUES (p_kind, s.agent_id, s.goal, COALESCE(p_needed, 10), COALESCE(p_max_cost, 1), COALESCE(p_writer, draft_writer_default(p_kind), '{}'), p_user) RETURNING draft_id INTO v_draft;
+  VALUES (p_kind, s.agent_id, s.goal, COALESCE(p_needed, 30), COALESCE(p_max_cost, 1), COALESCE(p_writer, draft_writer_default(p_kind), '{}'), p_user) RETURNING draft_id INTO v_draft;
   -- Every other one of the newest ten is shown to the writer.
   INSERT INTO procedure_draft_runs (draft_id, task_id, shown)
   SELECT v_draft, task_id, shown FROM (
@@ -254,7 +294,7 @@ BEGIN
       SELECT x.*, n <= 10 AND n % 2 = 0 AS shown FROM (
         SELECT task_id, row_number() OVER (ORDER BY finished_at DESC, task_id) AS n FROM work_results w
         WHERE kind_id = p_kind AND finished_ok AND work_verdict(w) <> 'fail' AND steps <> '[]'::jsonb) x) y) z
-  WHERE shown OR m <= COALESCE(p_needed, 10);
+  WHERE shown OR m <= COALESCE(p_needed, 30);
   IF (SELECT count(*) FROM procedure_draft_runs WHERE draft_id = v_draft) < 5 THEN
     RAISE EXCEPTION 'at least 5 finished runs by the agent are needed' USING ERRCODE = 'P0001';
   END IF;
@@ -337,7 +377,8 @@ CREATE FUNCTION allgres_private.advance_drafts()
 RETURNS void LANGUAGE plpgsql SET search_path = allgres_private, allgres_public, pg_temp AS $fn$
 DECLARE d procedure_drafts%ROWTYPE; r procedure_draft_runs%ROWTYPE; t tasks%ROWTYPE; p procedures%ROWTYPE; c jsonb; v_task uuid;
 BEGIN
-  FOR d IN SELECT * FROM procedure_drafts WHERE status IN ('writing', 'trying') ORDER BY created_at FOR UPDATE SKIP LOCKED LOOP
+  FOR d IN SELECT * FROM procedure_drafts x WHERE status IN ('writing', 'trying') OR status = 'approved' AND EXISTS (
+             SELECT 1 FROM procedure_draft_runs y WHERE y.draft_id = x.draft_id AND y.status IN ('queued', 'running')) ORDER BY created_at FOR UPDATE SKIP LOCKED LOOP
     BEGIN
       IF d.status = 'writing' THEN
         SELECT x.* INTO t FROM tasks x JOIN procedure_draft_tasks l USING (task_id) WHERE l.draft_id = d.draft_id AND l.writer ORDER BY x.created_at DESC LIMIT 1;
@@ -358,11 +399,16 @@ BEGIN
       END IF;
       SELECT * INTO p FROM procedures WHERE procedure_id = d.procedure_id;
       IF p.build_status IN ('pending', 'building') THEN CONTINUE; END IF;
+      -- A sample runs beside the agent's own run, so it must not be able to write.
+      IF d.status = 'approved' AND (p.build_status IS DISTINCT FROM 'built' OR NOT p.read_only OR NOT p.is_active) THEN
+        DELETE FROM procedure_draft_runs WHERE draft_id = d.draft_id AND sample AND status = 'queued';
+        CONTINUE;
+      END IF;
       IF p.procedure_id IS NULL OR p.build_status = 'failed' THEN
         UPDATE procedure_drafts SET status = 'failed', note = 'the draft could not be built: ' || COALESCE(p.build_error, ''), updated_at = now() WHERE draft_id = d.draft_id;
         CONTINUE;
       END IF;
-      IF (draft_spent(d.draft_id)).cost >= d.max_cost_usd THEN CONTINUE; END IF;
+      IF d.status = 'trying' AND (draft_spent(d.draft_id)).cost >= d.max_cost_usd THEN CONTINUE; END IF;
       SELECT * INTO r FROM procedure_draft_runs WHERE draft_id = d.draft_id AND status = 'queued' ORDER BY shown DESC, created_at, run_id LIMIT 1;
       IF FOUND THEN
         v_task := (fn_create_session(d.agent_id, 'Trying a draft procedure: ' || (SELECT name FROM work_kinds WHERE kind_id = d.kind_id))->>'task_id')::uuid;
@@ -378,21 +424,42 @@ BEGIN
       c := draft_counts(d.draft_id);
       -- The writer gets one more try by itself, for what the trial found. Once a
       -- person has judged a run it is theirs: they may have more to say.
-      IF d.attempt = 1 AND (c->>'busy')::int = 0 AND (c->>'wrong')::int > 0
+      IF d.status = 'trying' AND d.attempt = 1 AND (c->>'busy')::int = 0 AND (c->>'wrong')::int > 0
          AND NOT EXISTS (SELECT 1 FROM procedure_draft_runs WHERE draft_id = d.draft_id AND person IS NOT NULL) THEN PERFORM start_draft_writer(d.draft_id); END IF;
     EXCEPTION WHEN raise_exception THEN
-      UPDATE procedure_drafts SET status = 'failed', note = left(SQLERRM, 2000), updated_at = now() WHERE draft_id = d.draft_id;
+      UPDATE procedure_drafts SET status = 'failed', note = left(SQLERRM, 2000), updated_at = now() WHERE draft_id = d.draft_id AND status <> 'approved';
+      IF NOT FOUND THEN DELETE FROM procedure_draft_runs WHERE draft_id = d.draft_id AND sample AND status = 'queued'; END IF;
     END;
   END LOOP;
+END;
+$fn$;
+
+-- One run in twenty of an approved procedure is done by the agent, as before the
+-- approval, and by the procedure beside it: that is how an answer that is wrong
+-- without an error is noticed. Called by fire_schedule; true when p_task is one.
+CREATE FUNCTION allgres_private.take_sample(d allgres_private.procedure_drafts, p_task uuid)
+RETURNS boolean LANGUAGE plpgsql SET search_path = allgres_private, pg_temp AS $fn$
+DECLARE v_since timestamptz;
+BEGIN
+  IF d.draft_id IS NULL OR NOT EXISTS (SELECT 1 FROM procedures p JOIN work_kinds k ON k.kind_id = d.kind_id
+    WHERE p.procedure_id = d.procedure_id AND p.read_only AND k.is_active) THEN RETURN false; END IF;
+  SELECT GREATEST(d.updated_at, max(created_at)) INTO v_since FROM procedure_draft_runs WHERE draft_id = d.draft_id AND sample;
+  IF (SELECT count(*) FROM (SELECT 1 FROM procedure_calls c WHERE c.procedure_id = d.procedure_id AND c.direct AND c.created_at > v_since
+        AND NOT EXISTS (SELECT 1 FROM procedure_draft_tasks l WHERE l.task_id = c.task_id) LIMIT 19) x) < 19 THEN RETURN false; END IF;
+  INSERT INTO procedure_draft_runs (draft_id, task_id, sample, past, status) VALUES (d.draft_id, p_task, true, false, 'agent');
+  RETURN true;
 END;
 $fn$;
 
 -- Called by record_work_result: the agent finished another run.
 CREATE FUNCTION allgres_private.add_draft_run(p_kind uuid, p_task uuid)
 RETURNS void LANGUAGE sql SET search_path = allgres_private, pg_temp AS $fn$
+  -- A sample it could not do has nothing to compare with.
+  DELETE FROM procedure_draft_runs r USING work_results w WHERE r.task_id = p_task AND r.status = 'agent' AND w.kind_id = p_kind AND w.task_id = p_task AND NOT w.finished_ok;
+  UPDATE procedure_draft_runs SET status = 'queued', updated_at = now() WHERE task_id = p_task AND status = 'agent';
   INSERT INTO procedure_draft_runs (draft_id, task_id, past)
   SELECT d.draft_id, p_task, false FROM procedure_drafts d JOIN work_results w ON w.kind_id = d.kind_id AND w.task_id = p_task
-  WHERE d.kind_id = p_kind AND d.status = 'trying' AND work_verdict(w) <> 'fail' AND w.steps <> '[]'::jsonb
+  WHERE d.kind_id = p_kind AND d.status = 'trying' AND w.finished_ok AND work_verdict(w) <> 'fail' AND w.steps <> '[]'::jsonb
     AND (draft_counts(d.draft_id)->>'proven')::int < d.needed
   ON CONFLICT DO NOTHING
 $fn$;
@@ -501,8 +568,9 @@ CREATE FUNCTION allgres_public.fn_work_draft_judge(p_draft uuid, p_task uuid, p_
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = allgres_private, pg_temp AS $fn$
 DECLARE r procedure_draft_runs%ROWTYPE;
 BEGIN
-  PERFORM open_draft(p_draft);
   SELECT * INTO r FROM procedure_draft_runs WHERE draft_id = p_draft AND task_id = p_task AND status = 'done' FOR UPDATE;
+  -- After the approval only the samples are open to judge.
+  IF NOT COALESCE(r.sample, false) THEN PERFORM open_draft(p_draft); END IF;
   IF NOT FOUND THEN RAISE EXCEPTION 'this run has no result yet' USING ERRCODE = 'P0001'; END IF;
   IF p_verdict NOT IN ('right', 'wrong', 'skip') THEN RAISE EXCEPTION 'say right, wrong or skip' USING ERRCODE = 'P0001'; END IF;
   IF r.answer IS NULL AND p_verdict IN ('right', 'wrong') THEN RAISE EXCEPTION 'the draft gave no answer here' USING ERRCODE = 'P0001'; END IF;
@@ -543,6 +611,12 @@ BEGIN
   IF d.status = 'writing' THEN RAISE EXCEPTION 'a draft is being written' USING ERRCODE = 'P0001'; END IF;
   IF (draft_spent(p_draft)).cost >= d.max_cost_usd THEN RAISE EXCEPTION 'the budget is used up: raise it first' USING ERRCODE = 'P0001'; END IF;
   PERFORM stop_draft_tasks(p_draft);
+  -- After "try again" no run is set apart for the writer yet.
+  IF NOT EXISTS (SELECT 1 FROM procedure_draft_runs WHERE draft_id = p_draft AND shown) THEN
+    UPDATE procedure_draft_runs r SET shown = true FROM (
+      SELECT r2.run_id, row_number() OVER (ORDER BY t.created_at DESC, r2.run_id) AS n FROM procedure_draft_runs r2 JOIN tasks t USING (task_id) WHERE r2.draft_id = p_draft) x
+    WHERE x.run_id = r.run_id AND x.n <= 10 AND x.n % 2 = 1;
+  END IF;
   UPDATE procedure_drafts SET writer = COALESCE(p_writer, writer) WHERE draft_id = p_draft;
   PERFORM start_draft_writer(p_draft, p_note);
   PERFORM audit('work.draft_revise', jsonb_build_object('draft_id', p_draft));
@@ -565,16 +639,64 @@ BEGIN
   END IF;
   IF s.procedure_id IS NOT NULL THEN RAISE EXCEPTION 'a procedure does this work already' USING ERRCODE = 'P0001'; END IF;
   v_name := k.name;
-  WHILE EXISTS (SELECT 1 FROM procedures WHERE lower(name) = lower(v_name)) LOOP n := n + 1; v_name := k.name || ' ' || n; END LOOP;
+  WHILE EXISTS (SELECT 1 FROM procedures WHERE lower(name) = lower(v_name) AND procedure_id <> d.procedure_id) LOOP n := n + 1; v_name := k.name || ' ' || n; END LOOP;
   UPDATE procedures SET name = v_name, is_draft = false, updated_at = now(),
     content = 'Does the scheduled work "' || k.name || '" without the agent. Written by the creator agent, tried on past and new runs, and approved by a person.'
   WHERE procedure_id = d.procedure_id;
   PERFORM fn_grant_permission(d.agent_id, 'procedure', v_name);
   UPDATE schedules SET procedure_id = d.procedure_id, procedure_args = '{}'::jsonb, updated_at = now() WHERE schedule_id = s.schedule_id;
-  UPDATE procedure_drafts SET status = 'approved', decided_by = p_user, updated_at = now() WHERE draft_id = p_draft;
+  UPDATE procedure_drafts SET status = 'approved', basis = draft_basis(kind_id), decided_by = p_user, updated_at = now() WHERE draft_id = p_draft;
   PERFORM audit('work.draft_approve', jsonb_build_object('draft_id', p_draft, 'procedure_id', d.procedure_id, 'schedule_id', s.schedule_id, 'counts', draft_counts(p_draft)));
   RETURN jsonb_build_object('ok', true, 'procedure_id', d.procedure_id, 'procedure', v_name);
 END;
+$fn$;
+
+-- Prove an approved procedure once more, for work that is not what it was. The
+-- agent does the work until it is approved again. Only runs under today's goal,
+-- agent and instructions count. p_max_cost: more money, on top of what is spent.
+CREATE FUNCTION allgres_public.fn_work_draft_retry(p_draft uuid, p_needed int DEFAULT NULL, p_max_cost numeric DEFAULT NULL, p_user uuid DEFAULT NULL)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = allgres_private, allgres_public, pg_temp AS $fn$
+DECLARE d procedure_drafts%ROWTYPE; s schedules%ROWTYPE; p procedures%ROWTYPE; v_prompt_since int;
+BEGIN
+  SELECT * INTO d FROM procedure_drafts WHERE draft_id = p_draft AND status = 'approved' FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'there is no approved procedure to try again' USING ERRCODE = 'P0001'; END IF;
+  SELECT x.* INTO s FROM schedules x JOIN work_kinds k USING (schedule_id) WHERE k.kind_id = d.kind_id FOR UPDATE OF x;
+  IF s.procedure_id IS DISTINCT FROM d.procedure_id THEN RAISE EXCEPTION 'the schedule no longer runs this procedure' USING ERRCODE = 'P0001'; END IF;
+  SELECT * INTO p FROM procedures WHERE procedure_id = d.procedure_id FOR UPDATE;
+  IF NOT p.read_only THEN RAISE EXCEPTION 'this procedure may write, so it cannot be tried beside the agent: make it read-only first' USING ERRCODE = 'P0001'; END IF;
+  IF p_needed NOT BETWEEN 3 AND 100 THEN RAISE EXCEPTION 'the number of runs must be from 3 to 100' USING ERRCODE = 'P0001'; END IF;
+  IF p_max_cost <= 0 OR p_max_cost > 1000 THEN RAISE EXCEPTION 'the budget must be more than 0 and at most 1000 dollars' USING ERRCODE = 'P0001'; END IF;
+  UPDATE schedules SET procedure_id = NULL, updated_at = now() WHERE schedule_id = s.schedule_id;
+  -- Nobody's until it is approved, as when it was written.
+  DELETE FROM permissions WHERE agent_id = d.agent_id AND resource_type = 'procedure' AND resource_ref = p.name;
+  UPDATE procedures SET is_draft = true WHERE procedure_id = d.procedure_id;
+  UPDATE procedure_drafts SET status = 'trying', agent_id = s.agent_id, goal = s.goal, basis = NULL, note = NULL, attempt = GREATEST(attempt, 2), needed = COALESCE(p_needed, needed),
+    max_cost_usd = (draft_spent(p_draft)).cost + COALESCE(p_max_cost, 1), started_by = p_user, updated_at = now() WHERE draft_id = p_draft;
+  -- The newest version of the agent that still had other instructions.
+  SELECT max(h.generation) INTO v_prompt_since FROM policy_history h JOIN policies o USING (agent_id) WHERE h.agent_id = s.agent_id AND h.system_prompt <> o.system_prompt;
+  DELETE FROM procedure_draft_runs WHERE draft_id = p_draft;
+  INSERT INTO procedure_draft_runs (draft_id, task_id)
+  SELECT p_draft, w.task_id FROM work_results w JOIN tasks t USING (task_id)
+  WHERE w.kind_id = d.kind_id AND w.finished_ok AND work_verdict(w) <> 'fail' AND w.steps <> '[]'::jsonb
+    AND t.agent_id = s.agent_id AND t.input->>'goal' = btrim(s.goal) AND t.policy_generation > COALESCE(v_prompt_since, -1)
+  ORDER BY w.finished_at DESC, w.task_id LIMIT COALESCE(p_needed, d.needed);
+  PERFORM audit('work.draft_retry', jsonb_build_object('draft_id', p_draft, 'procedure_id', d.procedure_id, 'schedule_id', s.schedule_id));
+  RETURN jsonb_build_object('ok', true);
+END;
+$fn$;
+
+-- Of the last 20 runs a schedule gave to its procedure as it is now, how many
+-- the procedure handed to the agent, and the reasons.
+CREATE FUNCTION allgres_private.schedule_handovers(p_schedule uuid)
+RETURNS jsonb LANGUAGE sql STABLE SET search_path = allgres_private, pg_temp AS $fn$
+  WITH r AS (
+    SELECT c.error FROM schedules s JOIN procedures p USING (procedure_id) JOIN procedure_calls c USING (procedure_id)
+    JOIN tasks t ON t.task_id = c.task_id JOIN sessions x ON x.session_id = t.session_id AND x.schedule_id = s.schedule_id
+    WHERE s.schedule_id = p_schedule AND c.direct AND c.status = 'harvested' AND c.created_at >= p.updated_at
+    ORDER BY c.created_at DESC, c.call_id LIMIT 20)
+  SELECT jsonb_build_object('count', count(error), 'of', count(*), 'reasons', (
+    SELECT jsonb_agg(jsonb_build_object('reason', reason, 'count', n) ORDER BY n DESC, reason) FROM (
+      SELECT left(error, 300) AS reason, count(*) AS n FROM r WHERE error IS NOT NULL GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 5) y)) FROM r
 $fn$;
 
 CREATE FUNCTION allgres_public.fn_work_draft_discard(p_draft uuid, p_user uuid DEFAULT NULL)

@@ -6,7 +6,9 @@
 --   * runs leave cases, and no other model is asked before the trial starts;
 --   * the trial assigns the cheapest model that is right every time;
 --   * later runs use it; where a check function refuses its answer, the original
---     model answers that step alone, and the step before it is not asked again.
+--     model answers that step alone, and the step before it is not asked again;
+--   * wrong three times, it is taken off, and the next approved model is tried
+--     and takes over by itself (6.3).
 DELETE FROM allgres_private.outbound_calls WHERE procedure_id IN (SELECT procedure_id FROM allgres_private.procedures WHERE name = 'trial_e2e');
 DELETE FROM allgres_private.procedures WHERE name = 'trial_e2e';
 DELETE FROM allgres_private.functions WHERE name = 'trial_e2e_check';
@@ -73,7 +75,11 @@ CREATE TEMP VIEW calls AS
   FROM allgres_private.outbound_calls o JOIN allgres_private.procedure_waits w ON w.wait_id = o.procedure_wait_id
   JOIN allgres_private.procedure_calls c ON c.call_id = w.call_id JOIN allgres_private.procedures p ON p.procedure_id = c.procedure_id
   WHERE p.name = 'trial_e2e';
-CREATE TEMP VIEW done AS SELECT c.args->>'text' AS text, c.result, c.error FROM allgres_private.procedure_calls c
+-- What came of a run is in the task's log: the columns of the call stay empty.
+CREATE TEMP VIEW done AS SELECT c.args->>'text' AS text,
+    (SELECT content->'result' FROM allgres_private.execution_logs l WHERE l.task_id = c.task_id AND role = 'procedure') AS result,
+    (SELECT content->>'message' FROM allgres_private.execution_logs l WHERE l.task_id = c.task_id AND role = 'error') AS error
+  FROM allgres_private.procedure_calls c
   JOIN allgres_private.procedures p USING (procedure_id) WHERE p.name = 'trial_e2e' AND c.status = 'harvested';
 
 SELECT pg_temp.wait_for('build', $$SELECT count(*) = 2 FROM (SELECT build_status FROM allgres_private.procedures WHERE name = 'trial_e2e'
@@ -123,8 +129,42 @@ BEGIN
   IF v IS DISTINCT FROM 'classify medium failure, classify large failure, classify large failure, classify large failure, title large success' THEN
     RAISE EXCEPTION 'the refused answer was not raised to the original model alone: %', v;
   END IF;
-  IF (SELECT error FROM done WHERE text = 'a question') NOT LIKE '%it says it is a question%' THEN RAISE EXCEPTION 'the reason of the check is lost'; END IF;
-  IF (SELECT result->>'kind' FROM done WHERE text = 'text 7') <> 'bug' THEN RAISE EXCEPTION 'wrong result'; END IF;
+  IF (SELECT error LIKE '%it says it is a question%' FROM done WHERE text = 'a question') IS NOT TRUE THEN RAISE EXCEPTION 'the reason of the check is lost'; END IF;
+  IF (SELECT result->>'kind' FROM done WHERE text = 'text 7') IS DISTINCT FROM 'bug' THEN RAISE EXCEPTION 'wrong result'; END IF;
 END;
 $work$;
+
+-- A step where the small model is right on the cases there are, and wrong on
+-- what comes later.
+DO $again$
+DECLARE p uuid; r record;
+BEGIN
+  SELECT procedure_id INTO p FROM allgres_private.procedures WHERE name = 'trial_e2e';
+  DELETE FROM allgres_private.step_cases WHERE procedure_id = p AND step = 'classify';
+  PERFORM allgres_public.fn_set_procedure_step(p, 'classify', E'Classify again.\nMOCK_BY_MODEL: {"small": "bug", "medium": "wish", "large": "wish"}', '{"type":"text","one_of":["bug","wish"]}', 100, NULL,
+    (SELECT function_id FROM allgres_private.functions WHERE name = 'trial_e2e_check'));
+END;
+$again$;
+SELECT pg_temp.run('plain ' || i) FROM generate_series(1, 5) i;
+SELECT pg_temp.wait_for('five plain runs', 'SELECT count(*) = 13 FROM done');
+SELECT allgres_public.fn_step_trial_start(procedure_id, 'classify', (SELECT agent_id FROM allgres_private.agents WHERE name = 'trial_e2e'),
+  '[{"provider":"trial_e2e","model":"medium"},{"provider":"trial_e2e","model":"small"}]', 5, 1) FROM allgres_private.procedures WHERE name = 'trial_e2e';
+CREATE TEMP VIEW step AS SELECT s.* FROM allgres_private.procedure_steps s JOIN allgres_private.procedures p USING (procedure_id) WHERE p.name = 'trial_e2e' AND s.step = 'classify';
+SELECT pg_temp.wait_for('small', $$SELECT assigned->>'model' = 'small' FROM step$$);
+SELECT pg_temp.run('question ' || i) FROM generate_series(1, 3) i;
+SELECT pg_temp.wait_for('medium in its place', $$SELECT assigned->>'model' = 'medium' FROM step$$);
+SELECT pg_temp.wait_for('the three questions', 'SELECT count(*) = 16 FROM done');
+DO $slipped$
+DECLARE v jsonb;
+BEGIN
+  IF NOT (SELECT slipped @> '{"model":"small","wrong":3,"trying":true}' FROM step) THEN RAISE EXCEPTION 'not told: %', (SELECT slipped FROM step); END IF;
+  -- No run got a wrong answer on the way.
+  IF EXISTS (SELECT 1 FROM done WHERE text LIKE 'question%' AND result->>'kind' IS DISTINCT FROM 'wish') THEN RAISE EXCEPTION 'a wrong answer went on'; END IF;
+  SELECT allgres_private.step_trial_json(t.trial_id) || jsonb_build_object('before', (SELECT x.max_cost_usd - (allgres_private.step_trial_json(x.trial_id)->>'spent_usd')::numeric FROM allgres_private.step_trials x WHERE x.trial_id = t.follows))
+  INTO v FROM allgres_private.step_trials t JOIN step USING (procedure_id, step) WHERE t.follows IS NOT NULL;
+  IF v->>'max_cost_usd' <> v->>'before' OR (SELECT string_agg(e->>'model', ', ' ORDER BY (e->>'position')::int) FROM jsonb_array_elements(v->'models') e) <> 'large, medium' THEN
+    RAISE EXCEPTION 'more was tried than was approved: %', v;
+  END IF;
+END;
+$slipped$;
 \echo step trials e2e passed

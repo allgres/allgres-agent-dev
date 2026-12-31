@@ -5310,7 +5310,7 @@ BEGIN
     'procedures.create', 'procedures.update', 'procedures.rollback', 'functions.list', 'functions.rollback', 'capabilities.list', 'capabilities.reindex', 'capabilities.evaluate', 'capabilities.transition', 'capabilities.rollback',
     'functions.create', 'functions.update', 'functions.bind', 'schedules.list', 'schedules.create',
     'schedules.update', 'schedules.delete', 'schedules.run_now', 'work.list', 'work.get', 'work.save', 'work.delete', 'work.judge', 'work.draft_start', 'work.draft_judge', 'work.draft_update',
-    'work.draft_revise', 'work.draft_approve', 'work.draft_discard', 'providers.oauth_start', 'providers.oauth_device_start',
+    'work.draft_revise', 'work.draft_retry', 'work.draft_approve', 'work.draft_discard', 'providers.oauth_start', 'providers.oauth_device_start',
     'providers.oauth_device_status', 'providers.oauth_callback', 'providers.probe_start', 'providers.probe_status',
     'events', 'approvals.list',
     'approvals.decide', 'function_experiments.list', 'model_prices.list', 'model_prices.set', 'model_prices.delete', 'sql.execute', 'selftest',
@@ -5319,7 +5319,7 @@ BEGIN
     'canvas.grant', 'canvas.templates.save', 'canvas.templates.delete', 'canvas.templates.instantiate',
     'canvas.run', 'agents.set_task_model',
     'procedures.steps.save', 'procedures.steps.delete', 'procedures.steps.get', 'procedures.steps.case_save', 'procedures.steps.case_delete',
-    'procedures.steps.trial_start', 'procedures.steps.trial_stop', 'procedures.steps.unassign',
+    'procedures.steps.trial_start', 'procedures.steps.trial_stop', 'procedures.steps.unassign', 'procedures.steps.dismiss_models',
     'org.state', 'org.units.save', 'org.units.delete', 'org.roles.save', 'org.roles.delete',
     'org.memberships.add', 'org.memberships.remove', 'approval_rules.save', 'approval_rules.delete',
     'approval_delegations.add', 'approval_delegations.remove',
@@ -5344,7 +5344,7 @@ BEGIN
     'procedures.create', 'procedures.update', 'procedures.rollback', 'functions.list', 'functions.rollback', 'capabilities.list', 'capabilities.reindex', 'capabilities.evaluate', 'capabilities.transition', 'capabilities.rollback',
     'functions.create', 'functions.update', 'functions.bind', 'schedules.list', 'schedules.create',
     'schedules.update', 'schedules.delete', 'schedules.run_now', 'work.list', 'work.get', 'work.save', 'work.delete', 'work.judge', 'work.draft_start', 'work.draft_judge', 'work.draft_update',
-    'work.draft_revise', 'work.draft_approve', 'work.draft_discard', 'providers.oauth_start', 'providers.oauth_device_start',
+    'work.draft_revise', 'work.draft_retry', 'work.draft_approve', 'work.draft_discard', 'providers.oauth_start', 'providers.oauth_device_start',
     'providers.oauth_device_status', 'providers.oauth_callback', 'providers.probe_start', 'providers.probe_status',
     'events', 'approvals.list',
     'approvals.decide', 'function_experiments.list', 'model_prices.list', 'model_prices.set', 'model_prices.delete', 'sql.execute', 'selftest',
@@ -5353,7 +5353,7 @@ BEGIN
     'canvas.grant', 'canvas.templates.save', 'canvas.templates.delete', 'canvas.templates.instantiate',
     'canvas.run', 'agents.set_task_model',
     'procedures.steps.save', 'procedures.steps.delete', 'procedures.steps.get', 'procedures.steps.case_save', 'procedures.steps.case_delete',
-    'procedures.steps.trial_start', 'procedures.steps.trial_stop', 'procedures.steps.unassign',
+    'procedures.steps.trial_start', 'procedures.steps.trial_stop', 'procedures.steps.unassign', 'procedures.steps.dismiss_models',
     'org.state', 'org.units.save', 'org.units.delete', 'org.roles.save', 'org.roles.delete',
     'org.memberships.add', 'org.memberships.remove', 'approval_rules.save', 'approval_rules.delete',
     'approval_delegations.add', 'approval_delegations.remove',
@@ -5396,6 +5396,8 @@ v := v || allgres_private.delegation_prompt_selftest_cases();
   v := v || allgres_private.work_selftest_cases();
   v := v || allgres_private.step_trial_selftest_cases();
   v := v || allgres_private.draft_selftest_cases();
+  v := v || allgres_private.adjust_steps_selftest_cases();
+  v := v || allgres_private.adjust_drafts_selftest_cases();
   v := v || allgres_private.agent_clone_selftest_cases();
   v := v || allgres_private.user_prefs_selftest_cases();
   v := v || allgres_private.provider_test_selftest_cases();

@@ -1729,6 +1729,17 @@
     ]
   },
   {
+    "action": "procedures.steps.dismiss_models",
+    "guards": [
+      "require_admin_if_accounts_exist"
+    ],
+    "params": [
+      "procedure_id",
+      "session_token",
+      "step"
+    ]
+  },
+  {
     "action": "procedures.rollback",
     "guards": [
       "require_admin_if_accounts_exist"
@@ -1969,6 +1980,19 @@
       "model",
       "note",
       "provider",
+      "session_token"
+    ]
+  },
+  {
+    "action": "work.draft_retry",
+    "guards": [
+      "require_admin_if_accounts_exist",
+      "session_user"
+    ],
+    "params": [
+      "draft_id",
+      "max_cost_usd",
+      "needed",
       "session_token"
     ]
   },
