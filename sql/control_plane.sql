@@ -2207,6 +2207,12 @@ ALTER TABLE allgres_private.procedure_calls ADD CONSTRAINT procedure_calls_statu
 -- over when the procedure cannot do the work (sql/procedure_schedules.sql).
 -- 'direct': this call is the whole task, not one step of an agent's.
 ALTER TABLE allgres_private.procedure_calls ADD COLUMN IF NOT EXISTS direct boolean NOT NULL DEFAULT false;
+-- read_only: the worker runs it in a read-only transaction. is_draft: written by
+-- the creator and still being tried (sql/procedure_drafts.sql); nobody else may
+-- run it, and it is not listed.
+ALTER TABLE allgres_private.procedures
+  ADD COLUMN IF NOT EXISTS read_only boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS is_draft boolean NOT NULL DEFAULT false;
 ALTER TABLE allgres_private.schedules
   ADD COLUMN IF NOT EXISTS procedure_id uuid REFERENCES allgres_private.procedures(procedure_id) ON DELETE SET NULL,
   ADD COLUMN IF NOT EXISTS procedure_args jsonb NOT NULL DEFAULT '{}'::jsonb;
@@ -4906,7 +4912,8 @@ BEGIN
   v_action := v_parsed->>'action';
   IF v_action IS NULL OR v_action NOT IN (
     'final_answer', 'execute_sql', 'call_function', 'run_procedure', 'delegate', 'search_agents', 'search_capabilities', 'recall', 'await_human', 'propose_change',
-    'remember', 'create_agent', 'propose_fix', 'await_children', 'create_function', 'update_function', 'create_procedure'
+    'remember', 'create_agent', 'propose_fix', 'await_children', 'create_function', 'update_function', 'create_procedure',
+    'draft_procedure'
   ) THEN
     PERFORM allgres_private.append_log(
       p_task_id, t.step_count + 1, 'error',
@@ -6042,6 +6049,16 @@ BEGIN
     RETURN jsonb_build_object('action', 'continue', 'proposal_id', v_proposal);
   END IF;
 
+  -- The body the creator was asked to write (sql/procedure_drafts.sql).
+  IF v_action = 'draft_procedure' THEN
+    v_answer := allgres_private.submit_procedure_draft(p_task_id, v_parsed);
+    IF v_answer IS NULL THEN RETURN jsonb_build_object('action', 'done'); END IF;
+    PERFORM allgres_private.append_log(p_task_id, t.step_count + 1, 'error',
+      jsonb_build_object('reason', 'draft_rejected', 'message', v_answer));
+    UPDATE allgres_private.tasks SET step_count = step_count + 1, updated_at = now() WHERE task_id = p_task_id;
+    RETURN jsonb_build_object('action', 'continue', 'reason', 'draft_rejected');
+  END IF;
+
   IF v_action = 'create_procedure' THEN
     -- A usage document is shared with whoever is granted it, so it is the
     -- creator's job only, and always waits for a person.
@@ -7129,7 +7146,7 @@ DECLARE
 BEGIN
   PERFORM set_config('statement_timeout', '2000', true);
   FOR r IN
-    SELECT pc.call_id, pc.task_id, pc.args, p.sql_ident, a.pg_role
+    SELECT pc.call_id, pc.task_id, pc.args, p.sql_ident, p.read_only, a.pg_role
     FROM allgres_private.procedure_calls pc
     JOIN allgres_private.tasks t ON t.task_id = pc.task_id
     JOIN allgres_private.procedures p ON p.procedure_id = pc.procedure_id
@@ -7148,6 +7165,7 @@ BEGIN
       'task_id', r.task_id,
       'sql_ident', r.sql_ident,
       'args', r.args,
+      'read_only', r.read_only,
       'pg_role', r.pg_role
     ));
     v_n := v_n + 1;

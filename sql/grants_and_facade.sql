@@ -610,6 +610,10 @@ BEGIN
         'step_trials_ended', (SELECT COALESCE(jsonb_agg(jsonb_build_object('procedure_id', t.procedure_id, 'procedure', p.name, 'step', t.step,
             'status', t.status, 'model', (SELECT m.model FROM allgres_private.step_trial_models m WHERE m.trial_id = t.trial_id AND m.status = 'passed' AND m.position > 0)) ORDER BY t.ended_at DESC), '[]'::jsonb)
           FROM allgres_private.step_trials t JOIN allgres_private.procedures p USING (procedure_id) WHERE t.status <> 'running' AND NOT t.seen),
+        -- Drafts of procedures that wait for a person.
+        'drafts_waiting', (SELECT COALESCE(jsonb_agg(jsonb_build_object('kind_id', kind_id, 'name', name, 'state', state) ORDER BY name), '[]'::jsonb)
+          FROM (SELECT k.kind_id, k.name, allgres_private.draft_state(d) AS state FROM allgres_private.procedure_drafts d JOIN allgres_private.work_kinds k USING (kind_id)
+            WHERE d.status IN ('trying', 'failed')) x WHERE state IN ('ready', 'judge', 'wrong', 'failed', 'budget')),
         'team_handoffs_pending', (SELECT count(*) FROM allgres_private.team_handoffs WHERE status = 'pending'),
         'agents', (SELECT count(*) FROM allgres_private.agents WHERE name NOT LIKE 'selftest%'),
         'active_agents', (SELECT count(*) FROM allgres_private.agents WHERE is_active AND name NOT LIKE 'selftest%'),
@@ -1121,7 +1125,7 @@ BEGIN
           SELECT jsonb_agg(name ORDER BY name) FROM allgres_private.agents WHERE is_active
         ), '[]'::jsonb),
         'procedures', COALESCE((
-          SELECT jsonb_agg(name ORDER BY name) FROM allgres_private.procedures WHERE is_active
+          SELECT jsonb_agg(name ORDER BY name) FROM allgres_private.procedures WHERE is_active AND NOT is_draft
         ), '[]'::jsonb),
         'http_hosts', 'free text -- any hostname the outbound guard allows'
       );
@@ -2325,10 +2329,10 @@ BEGIN
         SELECT jsonb_agg(jsonb_build_object(
           'procedure_id', p.procedure_id, 'name', p.name, 'content', p.content,
           'body', p.body, 'build_status', p.build_status, 'build_error', p.build_error,
-          'generation', p.generation, 'is_active', p.is_active,
+          'generation', p.generation, 'is_active', p.is_active, 'read_only', p.read_only,
           'created_at', p.created_at, 'updated_at', p.updated_at
         ) ORDER BY p.name)
-        FROM allgres_private.procedures p
+        FROM allgres_private.procedures p WHERE NOT p.is_draft
       ), '[]'::jsonb));
 
     WHEN 'procedures.get' THEN
@@ -2340,7 +2344,7 @@ BEGIN
           SELECT jsonb_build_object(
             'procedure_id', p.procedure_id, 'name', p.name, 'content', p.content,
             'body', p.body, 'build_status', p.build_status, 'build_error', p.build_error,
-            'generation', p.generation, 'is_active', p.is_active
+            'generation', p.generation, 'is_active', p.is_active, 'read_only', p.read_only
           )
           FROM allgres_private.procedures p WHERE p.procedure_id = v_id
         ),
@@ -2363,7 +2367,7 @@ BEGIN
         (p_request->>'procedure_id')::uuid,
         NULLIF(p_request->>'content', ''),
         CASE WHEN p_request ? 'is_active' THEN (p_request->>'is_active')::boolean ELSE NULL END,
-        p_request->>'body'
+        p_request->>'body', (p_request->>'read_only')::boolean
       );
 
     WHEN 'procedures.steps.save' THEN
@@ -2554,6 +2558,34 @@ BEGIN
       RETURN allgres_public.fn_work_judge((p_request->>'kind_id')::uuid, (p_request->>'task_id')::uuid,
         (p_request->>'correct')::boolean, p_request->>'expected',
         (SELECT user_id FROM allgres_private.session_user(p_request->>'session_token')));
+
+    -- A procedure for a schedule's work (sql/procedure_drafts.sql).
+    WHEN 'work.draft_start' THEN
+      PERFORM allgres_private.require_admin_if_accounts_exist(p_request->>'session_token');
+      RETURN allgres_public.fn_work_draft_start((p_request->>'kind_id')::uuid, NULLIF(p_request->>'needed', '')::int,
+        NULLIF(p_request->>'max_cost_usd', '')::numeric,
+        CASE WHEN p_request->>'model' <> '' THEN jsonb_build_object('provider', p_request->>'provider', 'model', p_request->>'model') END, (SELECT user_id FROM allgres_private.session_user(p_request->>'session_token')));
+
+    WHEN 'work.draft_judge' THEN
+      PERFORM allgres_private.require_admin_if_accounts_exist(p_request->>'session_token');
+      RETURN allgres_public.fn_work_draft_judge((p_request->>'draft_id')::uuid, (p_request->>'task_id')::uuid, p_request->>'verdict');
+
+    WHEN 'work.draft_update' THEN
+      PERFORM allgres_private.require_admin_if_accounts_exist(p_request->>'session_token');
+      RETURN allgres_public.fn_work_draft_update((p_request->>'draft_id')::uuid, NULLIF(p_request->>'needed', '')::int, NULLIF(p_request->>'max_cost_usd', '')::numeric);
+
+    WHEN 'work.draft_revise' THEN
+      PERFORM allgres_private.require_admin_if_accounts_exist(p_request->>'session_token');
+      RETURN allgres_public.fn_work_draft_revise((p_request->>'draft_id')::uuid, p_request->>'note',
+        CASE WHEN p_request->>'model' <> '' THEN jsonb_build_object('provider', p_request->>'provider', 'model', p_request->>'model') END);
+
+    WHEN 'work.draft_approve' THEN
+      PERFORM allgres_private.require_admin_if_accounts_exist(p_request->>'session_token');
+      RETURN allgres_public.fn_work_draft_approve((p_request->>'draft_id')::uuid, (SELECT user_id FROM allgres_private.session_user(p_request->>'session_token')));
+
+    WHEN 'work.draft_discard' THEN
+      PERFORM allgres_private.require_admin_if_accounts_exist(p_request->>'session_token');
+      RETURN allgres_public.fn_work_draft_discard((p_request->>'draft_id')::uuid, (SELECT user_id FROM allgres_private.session_user(p_request->>'session_token')));
 
     WHEN 'schedules.create' THEN
       PERFORM allgres_private.require_admin_if_accounts_exist(p_request->>'session_token');

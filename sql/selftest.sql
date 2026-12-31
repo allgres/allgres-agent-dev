@@ -5309,7 +5309,8 @@ BEGIN
     'connections.create', 'connections.update', 'connections.delete', 'connections.test', 'rooms.list', 'rooms.get', 'rooms.create', 'rooms.set', 'rooms.member_add', 'rooms.member_remove', 'rooms.roles', 'rooms.role_save', 'rooms.post', 'rooms.make_task', 'rooms.cancel_task', 'rooms.proposal_decide', 'chat.new', 'models.targets', 'models.apply', 'models.clear_overrides', 'models.default_clear', 'me.prefs_get', 'me.prefs_set', 'models.registry', 'models.registry_add', 'models.registry_set', 'models.registry_remove', 'agents.set_allowed_models', 'agents.clone', 'providers.draft_probe_start', 'providers.test_model', 'providers.test_status', 'proposals.grant', 'delegation.overview', 'delegation.set', 'delegation.off_all', 'delegation.switch', 'delegation.rules', 'delegation.rule_save', 'delegation.rule_set_enabled', 'delegation.rule_delete', 'delegation.rule_move', 'delegation.rule_backtest', 'abilities.declare_point', 'abilities.undeclare_point', 'abilities.declared_points', 'delegation.eval_record', 'delegation.checkpoint_switch', 'teams.list', 'teams.secondary_set', 'teams.intake_set', 'teams.handoff', 'teams.handoff_assign', 'teams.handoffs', 'memory_scopes.list', 'memory_scopes.add', 'memory_scopes.delete', 'memory_scopes.access_set', 'inbound.receive', 'inbound.sources', 'inbound.source_create', 'inbound.source_rotate', 'inbound.source_set', 'inbound.source_delete', 'inbound.events', 'inbound.event_start', 'decision_models.list', 'decision_models.connect', 'model_prices.unpriced', 'model_prices.apply_reported', 'mcp.servers', 'mcp.oauth_start', 'mcp.oauth_forget', 'oauth.callback', 'mcp.connect', 'mcp.discover', 'mcp.tools', 'mcp.tool_risk', 'mcp.tool_register', 'procedures.list', 'procedures.get',
     'procedures.create', 'procedures.update', 'procedures.rollback', 'functions.list', 'functions.rollback', 'capabilities.list', 'capabilities.reindex', 'capabilities.evaluate', 'capabilities.transition', 'capabilities.rollback',
     'functions.create', 'functions.update', 'functions.bind', 'schedules.list', 'schedules.create',
-    'schedules.update', 'schedules.delete', 'schedules.run_now', 'work.list', 'work.get', 'work.save', 'work.delete', 'work.judge', 'providers.oauth_start', 'providers.oauth_device_start',
+    'schedules.update', 'schedules.delete', 'schedules.run_now', 'work.list', 'work.get', 'work.save', 'work.delete', 'work.judge', 'work.draft_start', 'work.draft_judge', 'work.draft_update',
+    'work.draft_revise', 'work.draft_approve', 'work.draft_discard', 'providers.oauth_start', 'providers.oauth_device_start',
     'providers.oauth_device_status', 'providers.oauth_callback', 'providers.probe_start', 'providers.probe_status',
     'events', 'approvals.list',
     'approvals.decide', 'function_experiments.list', 'model_prices.list', 'model_prices.set', 'model_prices.delete', 'sql.execute', 'selftest',
@@ -5342,7 +5343,8 @@ BEGIN
     'connections.create', 'connections.update', 'connections.delete', 'connections.test', 'rooms.list', 'rooms.get', 'rooms.create', 'rooms.set', 'rooms.member_add', 'rooms.member_remove', 'rooms.roles', 'rooms.role_save', 'rooms.post', 'rooms.make_task', 'rooms.cancel_task', 'rooms.proposal_decide', 'chat.new', 'models.targets', 'models.apply', 'models.clear_overrides', 'models.default_clear', 'me.prefs_get', 'me.prefs_set', 'models.registry', 'models.registry_add', 'models.registry_set', 'models.registry_remove', 'agents.set_allowed_models', 'agents.clone', 'providers.draft_probe_start', 'providers.test_model', 'providers.test_status', 'proposals.grant', 'delegation.overview', 'delegation.set', 'delegation.off_all', 'delegation.switch', 'delegation.rules', 'delegation.rule_save', 'delegation.rule_set_enabled', 'delegation.rule_delete', 'delegation.rule_move', 'delegation.rule_backtest', 'abilities.declare_point', 'abilities.undeclare_point', 'abilities.declared_points', 'delegation.eval_record', 'delegation.checkpoint_switch', 'teams.list', 'teams.secondary_set', 'teams.intake_set', 'teams.handoff', 'teams.handoff_assign', 'teams.handoffs', 'memory_scopes.list', 'memory_scopes.add', 'memory_scopes.delete', 'memory_scopes.access_set', 'inbound.receive', 'inbound.sources', 'inbound.source_create', 'inbound.source_rotate', 'inbound.source_set', 'inbound.source_delete', 'inbound.events', 'inbound.event_start', 'decision_models.list', 'decision_models.connect', 'model_prices.unpriced', 'model_prices.apply_reported', 'mcp.servers', 'mcp.oauth_start', 'mcp.oauth_forget', 'oauth.callback', 'mcp.connect', 'mcp.discover', 'mcp.tools', 'mcp.tool_risk', 'mcp.tool_register', 'procedures.list', 'procedures.get',
     'procedures.create', 'procedures.update', 'procedures.rollback', 'functions.list', 'functions.rollback', 'capabilities.list', 'capabilities.reindex', 'capabilities.evaluate', 'capabilities.transition', 'capabilities.rollback',
     'functions.create', 'functions.update', 'functions.bind', 'schedules.list', 'schedules.create',
-    'schedules.update', 'schedules.delete', 'schedules.run_now', 'work.list', 'work.get', 'work.save', 'work.delete', 'work.judge', 'providers.oauth_start', 'providers.oauth_device_start',
+    'schedules.update', 'schedules.delete', 'schedules.run_now', 'work.list', 'work.get', 'work.save', 'work.delete', 'work.judge', 'work.draft_start', 'work.draft_judge', 'work.draft_update',
+    'work.draft_revise', 'work.draft_approve', 'work.draft_discard', 'providers.oauth_start', 'providers.oauth_device_start',
     'providers.oauth_device_status', 'providers.oauth_callback', 'providers.probe_start', 'providers.probe_status',
     'events', 'approvals.list',
     'approvals.decide', 'function_experiments.list', 'model_prices.list', 'model_prices.set', 'model_prices.delete', 'sql.execute', 'selftest',
@@ -5393,6 +5395,7 @@ v := v || allgres_private.delegation_prompt_selftest_cases();
   v := v || allgres_private.procedure_schedule_selftest_cases();
   v := v || allgres_private.work_selftest_cases();
   v := v || allgres_private.step_trial_selftest_cases();
+  v := v || allgres_private.draft_selftest_cases();
   v := v || allgres_private.agent_clone_selftest_cases();
   v := v || allgres_private.user_prefs_selftest_cases();
   v := v || allgres_private.provider_test_selftest_cases();
@@ -9264,6 +9267,196 @@ BEGIN
 EXCEPTION WHEN OTHERS THEN
   GET STACKED DIAGNOSTICS v_err = PG_EXCEPTION_CONTEXT;
   RETURN v || jsonb_build_array(jsonb_build_object('name', 'step_trial_cases_ran', 'ok', false, 'error', SQLERRM, 'at', left(v_err, 600)));
+END;
+$fn$;
+
+-- A procedure for a schedule's work (sql/procedure_drafts.sql). The worker's part
+-- is played here: a finished call is handed in as it would hand it in.
+CREATE OR REPLACE FUNCTION allgres_private.draft_selftest_cases()
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = allgres_private, allgres_public, pg_temp AS $fn$
+DECLARE
+  v jsonb := '[]'::jsonb; ok boolean; r jsonb; a uuid; sc uuid; k uuid; d uuid; t uuid; w uuid; p uuid; f uuid; i int; n int; v_err text; v_brief text;
+  v_good text := 'BEGIN p_result := jsonb_build_object(''answer'', allgres_private.fn_infer(''say'', p_args)); END;';
+  v_steps jsonb := '[{"step":"say","instructions":"Say it.","answer_format":null}]';
+  c record; tk text := 'selftest-draft-admin-token';
+BEGIN
+  INSERT INTO users (username, password_hash, role) VALUES ('selftest_draft_admin', 'x', 'admin') RETURNING user_id INTO a;
+  INSERT INTO web_sessions (session_token, user_id, expires_at) VALUES (tk, a, now() + interval '1 hour');
+  a := (fn_create_agent('zz22_a')->>'agent_id')::uuid;
+  UPDATE policies SET max_concurrent_tasks = 100 WHERE agent_id = a;
+  INSERT INTO llm_providers (name, kind, base_url, is_enabled) VALUES ('selftest_drafts', 'openai_compat', 'http://127.0.0.1:1', true);
+  sc := (fn_create_schedule('zz22_daily', a, 'Daily total', 3600)->>'schedule_id')::uuid;
+  FOR i IN 1..8 LOOP
+    t := (fn_run_schedule_now(sc)->>'task_id')::uuid;
+    PERFORM append_log(t, 1, 'assistant', to_jsonb('{"action":"execute_sql","sql":"SELECT 1"}'::text));
+    PERFORM append_log(t, 2, 'function', jsonb_build_object('rows', 9000 + i));
+    PERFORM append_log(t, 3, 'assistant', to_jsonb(format('{"action":"final_answer","answer":"total %s"}', 9000 + i)));
+    UPDATE tasks SET status = 'completed', updated_at = now() + make_interval(secs => i), output = jsonb_build_object('answer', 'total ' || 9000 + i) WHERE task_id = t;
+  END LOOP;
+  k := (fn_work_save(NULL, 'zz22 daily', '', sc)->>'kind_id')::uuid;
+
+  ok := NOT EXISTS (SELECT 1 FROM procedure_draft_tasks l JOIN procedure_drafts x USING (draft_id) WHERE x.kind_id = k);
+  -- No model to write with: said at once, not after a failed run.
+  BEGIN PERFORM fn_work_draft_start(k, 4, 1, '{"provider":"selftest_none","model":"m"}'); ok := false;
+  EXCEPTION WHEN raise_exception THEN GET STACKED DIAGNOSTICS v_err = MESSAGE_TEXT; ok := ok AND v_err LIKE '%does not exist%'; END;
+  -- Otherwise the one the schedule's agent runs on, if there is no other.
+  UPDATE policies SET llm_config = '{}' WHERE agent_id = (SELECT agent_id FROM agents WHERE name = 'creator');
+  DELETE FROM model_defaults;
+  UPDATE policies SET llm_config = '{"provider":"selftest_drafts","model":"m1"}' WHERE agent_id = a;
+  d := (fn_work_draft_start(k, 4, 1)->>'draft_id')::uuid;
+  ok := ok AND (SELECT task_llm_config(task_id) @> '{"provider":"selftest_drafts","model":"m1"}' FROM procedure_draft_tasks WHERE draft_id = d);
+  SELECT l.task_id, x.input->>'goal' INTO w, v_brief FROM procedure_draft_tasks l JOIN tasks x USING (task_id) WHERE l.draft_id = d;
+  -- Half of the runs are in what the writer reads; of the others there is no trace.
+  ok := ok AND (SELECT count(*) = 8 AND count(*) FILTER (WHERE q.shown) = 4 AND bool_and((position(x.output->>'answer' IN v_brief) > 0) = q.shown)
+    FROM procedure_draft_runs q JOIN tasks x USING (task_id) WHERE q.draft_id = d);
+  BEGIN PERFORM fn_work_draft_start(k); ok := false; EXCEPTION WHEN raise_exception THEN NULL; END;
+  v := v || jsonb_build_array(jsonb_build_object('name', 'a_draft_is_asked_for_and_half_of_the_runs_are_kept_from_the_writer', 'ok', ok));
+
+  UPDATE tasks SET status = 'running' WHERE task_id = w;
+  ok := true;
+  FOR c IN SELECT * FROM (VALUES
+    ('BEGIN p_result := allgres_private.fn_infer(''other'', p_args); END;', '%"other", which is not in "steps"%'),
+    ('BEGIN p_result := nonsense nonsense(; END;', '%does not compile%'),
+    ('BEGIN p_result := allgres_private.fn_llm_complete(''a'', ''b''); END;', '%fn_infer only%'),
+    ('BEGIN SET ROLE postgres; END;', '%change role%'), (NULL, '%required%')) x(body, want)
+  LOOP
+    r := fn_submit_result(w, jsonb_build_object('type', 'llm_response', 'content', jsonb_build_object('action', 'draft_procedure', 'body', c.body, 'steps', v_steps)::text));
+    ok := ok AND r->>'reason' = 'draft_rejected' AND (SELECT content->>'message' LIKE c.want FROM execution_logs WHERE task_id = w AND role = 'error' ORDER BY step_number DESC LIMIT 1);
+  END LOOP;
+  t := (fn_create_session(a, 'zz22 unasked')->>'task_id')::uuid; UPDATE tasks SET status = 'running' WHERE task_id = t;
+  r := fn_submit_result(t, jsonb_build_object('type', 'llm_response', 'content', jsonb_build_object('action', 'draft_procedure', 'body', v_good, 'steps', v_steps)::text));
+  ok := ok AND r->>'reason' = 'draft_rejected' AND (SELECT status = 'writing' FROM procedure_drafts WHERE draft_id = d);
+  v := v || jsonb_build_array(jsonb_build_object('name', 'a_draft_that_breaks_a_rule_goes_back_to_the_writer', 'ok', ok));
+
+  r := fn_submit_result(w, jsonb_build_object('type', 'llm_response', 'content', jsonb_build_object('action', 'draft_procedure', 'body', v_good, 'steps', v_steps)::text));
+  SELECT procedure_id INTO p FROM procedure_drafts WHERE draft_id = d;
+  ok := r->>'action' = 'done' AND (SELECT is_draft AND read_only FROM procedures WHERE procedure_id = p) AND NOT agent_has_permission(a, 'procedure', 'draft ' || d)
+    AND (SELECT status = 'completed' FROM tasks WHERE task_id = w)
+    AND NOT allgres.dashboard_rpc(jsonb_build_object('action', 'procedures.list', 'session_token', tk))->'procedures' @> jsonb_build_array(jsonb_build_object('procedure_id', p));
+  UPDATE procedures SET build_status = 'built' WHERE procedure_id = p;
+  v := v || jsonb_build_array(jsonb_build_object('name', 'a_draft_may_only_read_and_is_nobodys_yet', 'ok', ok));
+
+  -- Every past run once, one at a time. The first draft breaks, so it is asked for again, once, with the reason.
+  FOR i IN 1..8 LOOP
+    PERFORM start_direct_procedures(); PERFORM start_direct_procedures();
+    SELECT count(*), max(trial_task_id::text)::uuid INTO n, t FROM procedure_draft_runs WHERE draft_id = d AND status = 'running';
+    PERFORM fn_claim_procedure_calls(16);
+    ok := ok AND n = 1 AND (SELECT status = 'in_flight' FROM procedure_calls WHERE task_id = t);
+    PERFORM fn_complete_procedure_call((SELECT call_id FROM procedure_calls WHERE task_id = t), false, NULL, 'cannot execute INSERT in a read-only transaction');
+    ok := ok AND (SELECT status = 'completed' AND policy_generation IS NULL FROM tasks WHERE task_id = t);
+  END LOOP;
+  ok := ok AND (draft_counts(d)->>'wrong')::int = 8 AND (SELECT count(*) FROM work_results WHERE kind_id = k) = 8;
+  -- Not while a person is judging it.
+  UPDATE procedure_draft_runs SET person = 'skip' WHERE draft_id = d AND trial_task_id = t;
+  PERFORM start_direct_procedures();
+  ok := ok AND (SELECT status = 'trying' AND attempt = 1 FROM procedure_drafts WHERE draft_id = d);
+  UPDATE procedure_draft_runs SET person = NULL WHERE draft_id = d;
+  PERFORM start_direct_procedures();
+  SELECT x.task_id, x.input->>'goal' INTO w, v_brief FROM procedure_draft_tasks l JOIN tasks x USING (task_id) WHERE l.draft_id = d AND l.writer AND x.status = 'queued';
+  ok := ok AND (SELECT status = 'writing' AND attempt = 2 FROM procedure_drafts WHERE draft_id = d) AND v_brief LIKE '%The last draft%' AND v_brief LIKE '%read-only transaction%'
+    AND (SELECT bool_and((position(x.output->>'answer' IN v_brief) > 0) = q.shown) FROM procedure_draft_runs q JOIN tasks x USING (task_id) WHERE q.draft_id = d);
+  v := v || jsonb_build_array(jsonb_build_object('name', 'a_draft_that_breaks_is_written_again_once', 'ok', ok));
+
+  UPDATE tasks SET status = 'running' WHERE task_id = w;
+  PERFORM fn_submit_result(w, jsonb_build_object('type', 'llm_response', 'content', jsonb_build_object('action', 'draft_procedure', 'body', v_good || ' -- 2', 'steps', v_steps)::text));
+  UPDATE procedures SET build_status = 'built' WHERE procedure_id = p;
+  ok := true;
+  FOR i IN 1..8 LOOP
+    PERFORM start_direct_procedures(); PERFORM fn_claim_procedure_calls(16);
+    SELECT trial_task_id, task_id INTO t, w FROM procedure_draft_runs WHERE draft_id = d AND status = 'running';
+    -- Right but for spaces; one is in other words, one is handed over.
+    PERFORM fn_complete_procedure_call((SELECT call_id FROM procedure_calls WHERE task_id = t), true,
+      CASE i WHEN 5 THEN '{"answer":"in other words"}' WHEN 1 THEN '{"fallback":true,"reason":"no data"}'
+        ELSE jsonb_build_object('answer', replace((SELECT output->>'answer' FROM tasks WHERE task_id = w), ' ', E'  \n')) END, NULL);
+  END LOOP;
+  r := draft_counts(d);
+  ok := ok AND r = '{"proven":3,"right_shown":3,"wrong":0,"open":1,"handed_over":1,"busy":0}' AND draft_state((SELECT x FROM procedure_drafts x WHERE draft_id = d)) = 'judge';
+  BEGIN PERFORM fn_work_draft_approve(d); ok := false; EXCEPTION WHEN raise_exception THEN NULL; END;
+  SELECT task_id INTO w FROM procedure_draft_runs WHERE draft_id = d AND outcome = 'open';
+  PERFORM fn_work_draft_judge(d, w, 'skip');
+  ok := ok AND draft_json(d)->>'state' = 'waiting';
+  PERFORM fn_work_draft_judge(d, w, 'right');
+  ok := ok AND draft_json(d)->>'state' = 'ready';
+  PERFORM fn_work_draft_judge(d, w, 'wrong');
+  ok := ok AND draft_json(d)->>'state' = 'wrong';
+  PERFORM fn_work_draft_judge(d, w, 'skip');
+  v := v || jsonb_build_array(jsonb_build_object('name', 'a_person_decides_on_other_words_and_only_unseen_runs_are_proof', 'ok', ok, 'counts', r));
+
+  -- A new run by the agent is done again by the draft; with a check function a no is a no.
+  f := (fn_create_function('zz22_check', 'checks', 'plpgsql', '{}'::jsonb, 'BEGIN RETURN ''{"pass":true}''; END;')->>'function_id')::uuid;
+  UPDATE functions SET build_status = 'built' WHERE function_id = f;
+  PERFORM fn_work_save(k, 'zz22 daily', '', NULL, NULL, NULL, f);
+  ok := true;
+  FOR i IN 1..2 LOOP
+    w := (fn_run_schedule_now(sc)->>'task_id')::uuid;
+    PERFORM append_log(w, 1, 'assistant', to_jsonb('{"action":"execute_sql","sql":"SELECT 1"}'::text));
+    PERFORM append_log(w, 2, 'assistant', to_jsonb('{"action":"final_answer","answer":"total 1"}'::text));
+    UPDATE tasks SET status = 'completed', output = '{"answer":"total 1"}' WHERE task_id = w;
+    PERFORM start_direct_procedures(); PERFORM fn_claim_procedure_calls(16); PERFORM fn_claim_work_checks(16);
+    SELECT trial_task_id INTO t FROM procedure_draft_runs WHERE draft_id = d AND task_id = w AND status = 'running' AND NOT past AND NOT shown;
+    PERFORM fn_complete_procedure_call((SELECT call_id FROM procedure_calls WHERE task_id = t), true, '{"answer":"total one"}', NULL);
+    r := fn_claim_work_checks(16)->'checks'->0;
+    ok := ok AND r->'args'->>'answer' = 'total one' AND r->'args'->>'goal' = 'Daily total' AND draft_json(d)->>'state' = 'trying';
+    PERFORM fn_complete_work_check(r->'ref', jsonb_build_object('pass', i = 2, 'reason', 'said so'), NULL);
+    ok := ok AND (SELECT outcome = CASE i WHEN 1 THEN 'wrong' ELSE 'right' END AND reason = 'said so' FROM procedure_draft_runs WHERE draft_id = d AND task_id = w);
+    -- The first is left out by a person, who knows better.
+    IF i = 1 THEN PERFORM fn_work_draft_judge(d, w, 'skip'); END IF;
+  END LOOP;
+  ok := ok AND draft_json(d)->>'state' = 'ready' AND (SELECT count(*) FROM work_results WHERE kind_id = k) = 10;
+  -- Enough is enough: no further run is tried, which would cost for nothing.
+  w := (fn_run_schedule_now(sc)->>'task_id')::uuid;
+  PERFORM append_log(w, 1, 'assistant', to_jsonb('{"action":"execute_sql","sql":"SELECT 1"}'::text));
+    PERFORM append_log(w, 2, 'assistant', to_jsonb('{"action":"final_answer","answer":"total 1"}'::text));
+  UPDATE tasks SET status = 'completed', output = '{"answer":"total 1"}' WHERE task_id = w;
+  ok := ok AND NOT EXISTS (SELECT 1 FROM procedure_draft_runs WHERE draft_id = d AND task_id = w);
+  v := v || jsonb_build_array(jsonb_build_object('name', 'new_runs_are_done_again_by_the_draft_until_it_is_proven', 'ok', ok));
+
+  UPDATE schedules SET goal = 'Weekly total' WHERE schedule_id = sc;
+  ok := (draft_json(d)->>'outdated')::boolean;
+  BEGIN PERFORM fn_work_draft_approve(d); ok := false; EXCEPTION WHEN raise_exception THEN GET STACKED DIAGNOSTICS v_err = MESSAGE_TEXT; ok := ok AND v_err LIKE '%goal or agent was changed%'; END;
+  ok := ok AND (SELECT procedure_id IS NULL FROM schedules WHERE schedule_id = sc);
+  UPDATE schedules SET goal = 'Daily total' WHERE schedule_id = sc;
+  PERFORM fn_work_draft_approve(d);
+  ok := ok AND agent_has_permission(a, 'procedure', 'zz22 daily') AND (SELECT procedure_id = p FROM schedules WHERE schedule_id = sc)
+    AND (SELECT read_only AND NOT is_draft AND name = 'zz22 daily' FROM procedures WHERE procedure_id = p);
+  t := (fn_run_schedule_now(sc)->>'task_id')::uuid; PERFORM start_direct_procedures();
+  SELECT e INTO r FROM jsonb_array_elements(fn_claim_procedure_calls(16)->'calls') e WHERE e->>'task_id' = t::text;
+  ok := ok AND (r->>'read_only')::boolean AND (SELECT direct FROM procedure_calls WHERE task_id = t);
+  PERFORM fn_complete_procedure_call((r->>'call_id')::uuid, true, '{"answer":"total 2"}', NULL);
+  ok := ok AND (SELECT output->>'answer' = 'total 2' FROM tasks WHERE task_id = t) AND EXISTS (SELECT 1 FROM work_results WHERE kind_id = k AND task_id = t);
+  v := v || jsonb_build_array(jsonb_build_object('name', 'an_approved_draft_does_the_schedules_work', 'ok', ok));
+
+  -- Back to the agent, then a draft whose money runs out, and one that is thrown away.
+  PERFORM fn_set_schedule(sc, p_clear_procedure => true);
+  d := (fn_work_draft_start(k, 3, 0.5)->>'draft_id')::uuid;
+  SELECT task_id INTO w FROM procedure_draft_tasks WHERE draft_id = d;
+  UPDATE tasks SET status = 'running' WHERE task_id = w;
+  PERFORM fn_submit_result(w, jsonb_build_object('type', 'llm_response', 'content', jsonb_build_object('action', 'draft_procedure', 'body', v_good, 'steps', v_steps)::text));
+  UPDATE procedures SET build_status = 'built' WHERE is_draft AND build_status = 'pending';
+  INSERT INTO outbound_calls (task_id, kind, url, status, cost_usd) VALUES (w, 'llm', 'http://x', 'harvested', 0.6);
+  PERFORM start_direct_procedures();
+  ok := draft_json(d)->>'state' = 'budget' AND NOT EXISTS (SELECT 1 FROM procedure_draft_runs WHERE draft_id = d AND status <> 'queued');
+  BEGIN PERFORM fn_work_draft_revise(d); ok := false; EXCEPTION WHEN raise_exception THEN NULL; END;
+  PERFORM fn_work_draft_update(d, NULL, 2); PERFORM start_direct_procedures();
+  SELECT trial_task_id INTO t FROM procedure_draft_runs WHERE draft_id = d AND status = 'running';
+  ok := ok AND t IS NOT NULL AND draft_json(d)->>'state' = 'trying';
+  PERFORM fn_work_draft_discard(d);
+  ok := ok AND (SELECT status = 'cancelled' FROM tasks WHERE task_id = t) AND fn_work_get(k)->'draft'->>'state' = 'approved';
+  v := v || jsonb_build_array(jsonb_build_object('name', 'a_draft_stops_at_its_budget_and_can_be_thrown_away', 'ok', ok));
+
+  -- The writer gives up, and says why. Deleting the schedule stops what is running.
+  d := (fn_work_draft_start(k)->>'draft_id')::uuid;
+  UPDATE tasks x SET status = 'completed', output = '{"answer":"it has to write"}' FROM procedure_draft_tasks l WHERE l.draft_id = d AND x.task_id = l.task_id;
+  PERFORM start_direct_procedures();
+  ok := (SELECT status = 'failed' AND note = 'it has to write' FROM procedure_drafts WHERE draft_id = d)
+    AND allgres.dashboard_rpc(jsonb_build_object('action', 'overview', 'session_token', tk))->'drafts_waiting' @> jsonb_build_array(jsonb_build_object('kind_id', k, 'state', 'failed'));
+  PERFORM fn_work_draft_revise(d, 'only read', '{"provider":"selftest_drafts","model":"m2"}');
+  SELECT x.task_id, x.input->>'goal' INTO w, v_brief FROM procedure_draft_tasks l JOIN tasks x USING (task_id) WHERE l.draft_id = d AND x.status = 'queued';
+  ok := ok AND v_brief LIKE E'%What a person says about it\nonly read%' AND task_llm_config(w)->>'model' = 'm2';
+  DELETE FROM schedules WHERE schedule_id = sc;
+  ok := ok AND (SELECT status = 'cancelled' FROM tasks WHERE task_id = w) AND NOT EXISTS (SELECT 1 FROM procedure_drafts WHERE kind_id = k);
+  v := v || jsonb_build_array(jsonb_build_object('name', 'a_writer_that_gives_up_says_why', 'ok', ok));
+  RETURN v;
 END;
 $fn$;
 

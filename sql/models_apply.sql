@@ -80,7 +80,7 @@ AS $fn$
       FROM allgres_private.functions f), '[]'::jsonb),
     'procedures', COALESCE((SELECT jsonb_agg(jsonb_build_object(
         'procedure_id', pr.procedure_id, 'name', pr.name, 'override', pr.llm_override) ORDER BY pr.name)
-      FROM allgres_private.procedures pr), '[]'::jsonb))
+      FROM allgres_private.procedures pr WHERE NOT pr.is_draft), '[]'::jsonb))
 $fn$;
 
 -- Sets the model on the chosen agents (or every ordinary agent), and on the

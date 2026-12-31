@@ -32,13 +32,14 @@ stops being reachable without losing its history. Running a `body` with
 `run_procedure` requires that exact same grant — there is no separate
 permission to run one versus merely read its description.
 
-Deliberately not in this slice: no agent-authored procedures yet — an
-operator is the only one who can create, edit, or roll one back today
-(unlike a plpgsql Function, which any agent may also author itself — see
-[Functions](#functions) below). Letting an agent *propose* a new or
-improved procedure (through the same admin_approval/self_approve/auto
-autonomy-level flow `propose_change` already gives an agent for its own
-policy) is real future work, not done here.
+An agent cannot change a procedure by itself. The creator can propose a
+content-only one ([creator](creator.md)), and it writes the body for a schedule's
+work when an administrator asks for it, which is tried before a person approves
+it ([Turn it into a procedure](work-kinds.md#turn-it-into-a-procedure)).
+
+**Read only** in the editor (`read_only` in `procedures.update`) runs the body in
+a read-only transaction. It is off for a procedure a person writes and on for one
+the creator wrote.
 
 ## Functions
 

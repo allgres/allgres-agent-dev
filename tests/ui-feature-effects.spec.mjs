@@ -412,7 +412,7 @@ test('a cheaper model is found for a step: nothing is asked before Start, the ri
 
   // The dearer and the unpriced cannot be chosen; nothing was tried yet.
   expect((await step()).trials).toEqual([]);
-  for (const m of ['fx-small', 'fx-medium']) await page.locator('tr', { hasText: m }).locator('.stCand').check();
+  for (const m of ['fx-small', 'fx-medium']) await page.locator('tr', { hasText: prov + ' / ' + m }).locator('.stCand').check();
   await page.locator('#stStart').click();
   await expect(page.locator('#stTrial')).toHaveAttribute('data-status', 'assigned', { timeout: 40000 });
   await expect(page.locator('#stTrial [data-model="fx-small"] .status')).toHaveText('wrong');
@@ -424,4 +424,76 @@ test('a cheaper model is found for a step: nothing is asked before Start, the ri
   await page.locator('#stUndo').click();
   await expect(page.locator('#stNow')).toHaveText('fx-large');
   await expect(page.locator('#stUndo')).toHaveCount(0);
+});
+
+test('a schedule\'s work is turned into a procedure: written by the creator, tried, judged, approved, and then no agent takes a turn', async ({ page }) => {
+  test.setTimeout(150000);
+  const S = Date.now().toString(36);
+  await login(page, 'ui_admin', 'ui-admin-password');
+  await seed(page);
+  // A provider of its own: another test sets a high price on the shared one, which would use up the budget.
+  const prov = 'fx_drafts' + S;
+  need(await api(page, { action: 'provider.create', name: prov, kind: 'openai_compat', base_url: baseURL + '/mock', allow_private_network: true }));
+  need(await api(page, { action: 'agents.create', name: 'fx_draft' + S, system_prompt: 'MOCK_SCRIPT: all is well', llm_config: { provider: prov, model: 'allgres-mock' }, is_active: true }));
+  const agent = (await api(page, { action: 'agents.list' })).agents.find(x => x.name === 'fx_draft' + S).agent_id;
+  const name = 'fx-draft-' + S;
+  const sched = need(await api(page, { action: 'schedules.create', name, agent_id: agent, goal: 'Say how things are.', interval_seconds: 86400 })).schedule_id;
+  // The mock creator answers with the action in the description, which only the creator is sent.
+  const answer = text => 'How things are.\nMOCK_ACTION: ' + JSON.stringify({ action: 'draft_procedure', reason: 'it is always the same', steps: [],
+    body: `BEGIN p_result := jsonb_build_object('answer', '${text}'); END;` });
+  const kind = need(await api(page, { action: 'work.save', name, description: answer('all is fine'), schedule_id: sched })).kind_id;
+  const get = async () => await api(page, { action: 'work.get', kind_id: kind });
+  for (let i = 0; i < 5; i++) need(await api(page, { action: 'schedules.run_now', schedule_id: sched }));
+  await expect.poll(async () => (await get()).results.length, { timeout: 40000 }).toBe(6);
+
+  await go(page, 'Kinds of work');
+  await page.locator('#view tr', { hasText: name }).getByRole('button', { name: 'Open' }).click();
+  const panel = page.locator('#wkDraft');
+  await expect(panel).toHaveAttribute('data-state', 'none');
+  expect((await get()).draft).toBeNull();
+  await page.locator('#wdNeeded').fill('3');
+  // The creator has no model of its own here: the schedule's agent's is offered.
+  await expect(page.locator('#wdWriter')).toContainText(prov + ' / allgres-mock');
+  await page.locator('#wdStart').click();
+  // Other words than the agent's: a person has to say.
+  await expect(panel).toHaveAttribute('data-state', 'judge', { timeout: 60000 });
+  await expect(page.locator('#wdApprove')).toHaveCount(0);
+  const run = panel.locator('[data-run]').first();
+  await expect(run).toContainText('all is fine');
+  await expect(run).toContainText('all is well');
+  await run.getByRole('button', { name: 'Wrong', exact: true }).click();
+  await expect(panel).toHaveAttribute('data-state', 'wrong');
+  await expect.poll(async () => (await get()).draft.counts.wrong).toBe(1);
+  // A person's word does not set the creator off again by itself.
+  await page.waitForTimeout(1500);
+  expect((await get()).draft).toMatchObject({ attempt: 1, state: 'wrong' });
+
+  // Home says that it waits; from there it is written again, with a note.
+  await go(page, 'Home');
+  await page.locator('.hmDraft[data-id="' + kind + '"]').click();
+  need(await api(page, { action: 'work.save', kind_id: kind, name, description: answer('all  is well') }));
+  await page.locator('#wdRevise').click();
+  await page.locator('#wdNote').fill('Use the words of the agent.');
+  await page.locator('#wdGo').click();
+  await expect(panel).toHaveAttribute('data-state', 'ready', { timeout: 60000 });
+  await expect(page.locator('#wdProven')).toHaveText('3 of 3');
+  await page.locator('#wdBody summary').click();
+  await expect(page.locator('#wdBody pre')).toContainText('all  is well');
+  page.once('dialog', d => d.accept());
+  await page.locator('#wdApprove').click();
+  await expect(panel).toHaveAttribute('data-state', 'approved');
+
+  const s = need(await api(page, { action: 'schedules.run_now', schedule_id: sched }));
+  expect((await finished(page, s.session_id)).tasks[0].status).toBe('completed');
+  await expect.poll(async () => (await get()).results[0].answer, { timeout: 20000 }).toBe('all  is well');
+
+  // It is an ordinary procedure now, which may only read until someone says otherwise.
+  const id = (await get()).procedure_id;
+  const proc = async () => (await api(page, { action: 'procedures.get', procedure_id: id })).procedure;
+  expect(await proc()).toMatchObject({ name, read_only: true });
+  await page.evaluate(async id => procedureModal((await rpc('procedures.get', { procedure_id: id })).procedure), id);
+  await expect(page.locator('#pcReadOnly')).toBeChecked();
+  await page.locator('#pcReadOnly').uncheck();
+  await page.locator('#savePc').click();
+  await expect.poll(async () => (await proc()).read_only).toBe(false);
 });

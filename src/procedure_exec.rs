@@ -148,6 +148,7 @@ fn run_procedure_call(
     sql_ident: &str,
     args: &Value,
     pg_role: Option<&str>,
+    read_only: bool,
 ) -> Result<Value, Stopped> {
     if !valid_sql_ident(sql_ident, "proc_") {
         return Err(Stopped::Failed("invalid sql_ident".to_string()));
@@ -163,6 +164,8 @@ fn run_procedure_call(
                     &[call_id.into()],
                 )
                 .is_ok()
+                // PostgreSQL lets no code inside turn this off again.
+                && (!read_only || Spi::run("SET LOCAL transaction_read_only = on").is_ok())
                 && Spi::run(&format!("SET LOCAL ROLE {role}")).is_ok()
                 && Spi::run("SET LOCAL search_path = pg_temp").is_ok()
                 && Spi::run(&format!(
@@ -292,7 +295,9 @@ pub(crate) fn pump_procedure_calls() -> usize {
         }
         let args = call.get("args").cloned().unwrap_or_else(|| json!({}));
         let pg_role = call.get("pg_role").and_then(Value::as_str);
-        match run_procedure_call(call_id, sql_ident, &args, pg_role) {
+        // Missing means the claim is older than this code: take the safe side.
+        let read_only = call.get("read_only").and_then(Value::as_bool).unwrap_or(true);
+        match run_procedure_call(call_id, sql_ident, &args, pg_role, read_only) {
             Ok(v) | Err(Stopped::Fallback(v)) => submit_procedure_call_result(call_id, Ok(v)),
             Err(Stopped::Failed(e)) => submit_procedure_call_result(call_id, Err(e)),
             Err(Stopped::Waiting(request)) => suspend_procedure_call(call_id, request),

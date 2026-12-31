@@ -1622,6 +1622,7 @@
       "content",
       "is_active",
       "procedure_id",
+      "read_only",
       "session_token"
     ]
   },
@@ -1917,6 +1918,80 @@
       "kind_id",
       "session_token",
       "task_id"
+    ]
+  },
+  {
+    "action": "work.draft_start",
+    "guards": [
+      "require_admin_if_accounts_exist",
+      "session_user"
+    ],
+    "params": [
+      "kind_id",
+      "max_cost_usd",
+      "model",
+      "needed",
+      "provider",
+      "session_token"
+    ]
+  },
+  {
+    "action": "work.draft_judge",
+    "guards": [
+      "require_admin_if_accounts_exist"
+    ],
+    "params": [
+      "draft_id",
+      "session_token",
+      "task_id",
+      "verdict"
+    ]
+  },
+  {
+    "action": "work.draft_update",
+    "guards": [
+      "require_admin_if_accounts_exist"
+    ],
+    "params": [
+      "draft_id",
+      "max_cost_usd",
+      "needed",
+      "session_token"
+    ]
+  },
+  {
+    "action": "work.draft_revise",
+    "guards": [
+      "require_admin_if_accounts_exist"
+    ],
+    "params": [
+      "draft_id",
+      "model",
+      "note",
+      "provider",
+      "session_token"
+    ]
+  },
+  {
+    "action": "work.draft_approve",
+    "guards": [
+      "require_admin_if_accounts_exist",
+      "session_user"
+    ],
+    "params": [
+      "draft_id",
+      "session_token"
+    ]
+  },
+  {
+    "action": "work.draft_discard",
+    "guards": [
+      "require_admin_if_accounts_exist",
+      "session_user"
+    ],
+    "params": [
+      "draft_id",
+      "session_token"
     ]
   },
   {

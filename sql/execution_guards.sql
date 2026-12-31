@@ -225,8 +225,10 @@ BEGIN
     v_action := 'run_procedure';
     SELECT * INTO pr FROM allgres_private.procedures WHERE procedure_id = (q->>'procedure_id')::uuid;
     v_resource := pr.name;
+    -- A draft being tried is run for its schedule's agent, which has no permission for it yet.
     IF NOT COALESCE(pr.is_active AND pr.build_status = 'built'
-      AND allgres_private.agent_has_permission(t.agent_id, 'procedure', pr.name), false) THEN
+      AND (allgres_private.agent_has_permission(t.agent_id, 'procedure', pr.name)
+        OR EXISTS (SELECT 1 FROM allgres_private.procedure_draft_tasks d WHERE d.task_id = t.task_id AND NOT d.writer)), false) THEN
       v_reason := 'procedure_not_permitted';
     END IF;
   ELSIF p_queue = 'function_calls' OR q->>'kind' IN ('function', 'mcp') THEN

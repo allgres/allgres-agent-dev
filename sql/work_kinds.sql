@@ -79,6 +79,8 @@ CREATE FUNCTION allgres_private.work_kind_of(t allgres_private.tasks)
 RETURNS uuid LANGUAGE plpgsql STABLE SET search_path = allgres_private, pg_temp AS $fn$
 DECLARE v_kind uuid; v_schedule uuid;
 BEGIN
+  -- A run of a draft procedure is a trial, not work.
+  IF EXISTS (SELECT 1 FROM procedure_draft_tasks WHERE task_id = t.task_id) THEN RETURN NULL; END IF;
   SELECT schedule_id INTO v_schedule FROM sessions WHERE session_id = t.session_id;
   IF t.parent_task_id IS NULL AND v_schedule IS NOT NULL THEN
     SELECT kind_id INTO v_kind FROM work_kinds WHERE schedule_id = v_schedule AND is_active;
@@ -121,6 +123,8 @@ BEGIN
   ON CONFLICT (kind_id, task_id) DO UPDATE SET finished_at = EXCLUDED.finished_at, finished_ok = EXCLUDED.finished_ok,
     format_issue = EXCLUDED.format_issue, steps = EXCLUDED.steps, check_status = EXCLUDED.check_status, check_pass = NULL, check_reason = NULL,
     check_at = NULL, person_correct = NULL, expected = NULL, person_user_id = NULL, person_at = NULL;
+  -- A draft procedure is being tried: let it do the same work, to compare.
+  IF p_new AND v_ok THEN PERFORM add_draft_run(p_kind, t.task_id); END IF;
 END;
 $fn$;
 
@@ -174,12 +178,13 @@ BEGIN
     v_out := v_out || jsonb_build_object('ref', jsonb_build_object('kind_id', r.kind_id, 'task_id', r.task_id), 'sql_ident', r.sql_ident, 'pg_role', r.pg_role,
       'args', jsonb_build_object('goal', r.input->>'goal', 'answer', r.output->>'answer', 'result', r.output->'result', 'finished_at', r.finished_at));
   END LOOP;
-  RETURN jsonb_build_object('checks', v_out || claim_step_checks(p_limit));
+  RETURN jsonb_build_object('checks', v_out || claim_step_checks(p_limit) || claim_draft_checks(p_limit));
 END;
 $fn$;
 
 -- p_ref: which check this was, as fn_claim_work_checks gave it: a finished run,
--- a model step's answer in a running procedure, or one answer of a trial.
+-- a model step's answer in a running procedure, one answer of a trial, or a run
+-- of a draft procedure.
 CREATE FUNCTION allgres_public.fn_complete_work_check(p_ref jsonb, p_result jsonb, p_error text)
 RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = allgres_private, pg_temp AS $fn$
 DECLARE
@@ -192,6 +197,8 @@ BEGIN
     PERFORM complete_infer_check((p_ref->>'wait_id')::uuid, v_pass, v_reason);
   ELSIF p_ref ? 'answer_id' THEN
     PERFORM complete_trial_check((p_ref->>'answer_id')::uuid, v_pass, v_reason);
+  ELSIF p_ref ? 'draft_trial' THEN
+    PERFORM complete_draft_check((p_ref->>'draft_trial')::uuid, v_pass, v_reason);
   ELSE
     UPDATE work_results SET check_status = 'done', check_at = now(), check_pass = v_pass, check_reason = v_reason
     WHERE kind_id = (p_ref->>'kind_id')::uuid AND task_id = (p_ref->>'task_id')::uuid AND check_status = 'in_flight';
@@ -275,6 +282,11 @@ BEGIN
     RETURN jsonb_build_object('class', 'procedure', 'runs', v_n, 'same', v_direct, 'model_calls', v_calls);
   END IF;
 
+  -- The few it did finish say nothing about how the agent does the work.
+  SELECT array_agg(w.task_id) INTO v_tasks FROM work_results w WHERE w.kind_id = p_kind AND w.task_id = ANY(v_tasks) AND w.steps <> '[]'::jsonb;
+  v_n := COALESCE(cardinality(v_tasks), 0);
+  IF v_n < 5 THEN RETURN jsonb_build_object('class', 'few', 'runs', v_n); END IF;
+
   SELECT jsonb_agg(e || jsonb_build_object('task_id', w.task_id, 'seq', q.seq)) INTO v_all
   FROM work_results w, jsonb_array_elements(w.steps) e, LATERAL (
     SELECT string_agg(concat_ws(':', x->>'act', x->>'target'), ' > ' ORDER BY (x->>'n')::int) AS seq FROM jsonb_array_elements(w.steps) x) q
@@ -353,13 +365,17 @@ $fn$;
 CREATE FUNCTION allgres_public.fn_work_get(p_kind uuid)
 RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = allgres_private, pg_temp AS $fn$
 DECLARE v_procedure uuid := (SELECT s.procedure_id FROM schedules s JOIN work_kinds k USING (schedule_id) WHERE k.kind_id = p_kind);
+  v_draft uuid := (SELECT draft_id FROM procedure_drafts WHERE kind_id = p_kind AND status <> 'discarded' ORDER BY created_at DESC LIMIT 1);
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM work_kinds WHERE kind_id = p_kind) THEN
     RAISE EXCEPTION 'kind of work not found' USING ERRCODE = 'P0001';
   END IF;
   RETURN jsonb_build_object('ok', true, 'kind', work_kind_json(p_kind), 'shape', work_shape(p_kind),
     -- The model steps of the procedure its schedule runs.
-    'procedure_id', v_procedure, 'steps', CASE WHEN v_procedure IS NOT NULL THEN procedure_steps_json(v_procedure) END, 'results', COALESCE((
+    'procedure_id', v_procedure, 'steps', CASE WHEN v_procedure IS NOT NULL THEN procedure_steps_json(v_procedure) END,
+    -- The procedure being written for it, or the last one approved.
+    'draft', CASE WHEN v_draft IS NOT NULL THEN draft_json(v_draft) END,
+    'draft_writer', draft_writer_default(p_kind), 'results', COALESCE((
     SELECT jsonb_agg(jsonb_build_object('task_id', w.task_id, 'session_id', t.session_id, 'finished_at', w.finished_at,
       'verdict', work_verdict(w), 'goal', left(t.input->>'goal', 2000), 'answer', left(t.output->>'answer', 4000), 'error', t.error,
       'format_issue', w.format_issue, 'check_status', w.check_status, 'check_pass', w.check_pass, 'check_reason', w.check_reason,

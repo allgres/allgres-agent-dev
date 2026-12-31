@@ -82,6 +82,7 @@ CREATE FUNCTION allgres_private.start_direct_procedures()
 RETURNS void LANGUAGE plpgsql SET search_path = allgres_private, pg_temp AS $fn$
 DECLARE r record;
 BEGIN
+  PERFORM advance_drafts();
   FOR r IN
     SELECT t.task_id, t.agent_id FROM procedure_calls c JOIN tasks t USING (task_id)
     WHERE c.direct AND c.status = 'queued' AND t.status = 'queued'
@@ -95,12 +96,20 @@ BEGIN
 END;
 $fn$;
 
+-- What a run's result says to a person.
+CREATE FUNCTION allgres_private.procedure_answer(p_result jsonb)
+RETURNS text LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT COALESCE(CASE WHEN jsonb_typeof(p_result) = 'object' THEN NULLIF(p_result->>'answer', '') END,
+    NULLIF(NULLIF(p_result #>> '{}', ''), '{}'), 'Done.')
+$fn$;
+
 -- The end of a direct run whose task is still running. p_reason: why it could
 -- not do the work, or NULL when it did.
 CREATE FUNCTION allgres_private.finish_direct_procedure(p_call uuid, p_result jsonb, p_reason text)
 RETURNS jsonb LANGUAGE plpgsql SET search_path = allgres_private, pg_temp AS $fn$
 DECLARE c procedure_calls%ROWTYPE; t tasks%ROWTYPE; v_name text; v_answer text;
 BEGIN
+  IF finish_draft_run(p_call, p_result, p_reason) THEN RETURN jsonb_build_object('action', 'done'); END IF;
   SELECT * INTO STRICT c FROM procedure_calls WHERE call_id = p_call;
   SELECT * INTO STRICT t FROM tasks WHERE task_id = c.task_id FOR UPDATE;
   SELECT name INTO v_name FROM procedures WHERE procedure_id = c.procedure_id;
@@ -108,8 +117,7 @@ BEGIN
     PERFORM hand_over(t.task_id, p_call, v_name, p_reason);
     RETURN jsonb_build_object('action', 'handed_over', 'reason', p_reason);
   END IF;
-  v_answer := COALESCE(CASE WHEN jsonb_typeof(p_result) = 'object' THEN NULLIF(p_result->>'answer', '') END,
-    NULLIF(NULLIF(p_result #>> '{}', ''), '{}'), 'Done.');
+  v_answer := procedure_answer(p_result);
   PERFORM append_log(t.task_id, t.step_count + 1, 'procedure',
     jsonb_build_object('procedure', v_name, 'result', COALESCE(p_result, 'null'::jsonb)));
   UPDATE tasks SET status = 'completed', output = jsonb_build_object('answer', v_answer, 'result', p_result),

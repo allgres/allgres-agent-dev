@@ -73,6 +73,46 @@ A query that is always the same but for its values, arguments that were in the
 goal or an earlier result, and an answer that was in an earlier result are
 guessed to be code. These are guesses from the log. Nothing is decided by them.
 
+## Turn it into a procedure
+
+For a schedule's work that could be all or part code, an administrator can have
+the [creator](creator.md) write the procedure: open the kind of work and press
+**Start** under **Turn it into a procedure**. Nothing is asked before that.
+
+1. **Written.** The creator is sent the goal, the description and what the agent
+   did in up to five past runs. Those runs go to the provider of the model picked
+   there. The other past runs are kept from it. A body that breaks a rule or does
+   not compile goes back to it with the reason.
+2. **Tried.** The draft does the past runs again, and each new run right after
+   the agent. It runs as the schedule's agent in a **read-only transaction**: a
+   draft that writes fails. Its answer has to pass the answer format and the
+   check function; without a check function it has to be the agent's answer (or
+   the right one a person gave), spaces aside. The agent goes on doing the work,
+   and nothing of a trial counts in its results, success rate or schedule budget.
+3. **Judged.** An answer in other words is for a person: **Right**, **Wrong** or
+   **Leave out**. So is a past run that the check function refuses, because the
+   data may have changed since.
+4. **Written again.** Once by itself if the trial found something broken or wrong
+   and no person has judged a run yet; otherwise only when a person asks, with a
+   note if they like. All runs are tried again.
+5. **Approved.** Possible once enough runs the creator had not seen are right (10
+   by default, 3 to 100) and none is wrong or open. From the next run on the
+   schedule runs the procedure; a run it cannot do goes to the agent
+   ([handing over](procedures.md#handing-over-fallback-true)).
+
+A past run is given its own time as `p_args->>'scheduled_at'`. A body that uses
+it finds the data of that day.
+
+Model steps are asked for real while trying, on the agent's model. That and the
+writing are paid from the draft's budget (1 dollar by default). Nothing more is
+started once it is spent; a call already on its way can go a little over. Calls
+of a model without a price cannot be counted.
+
+If the schedule's goal or agent is changed, the draft cannot be approved until it
+is written again. An approved procedure stays read-only until an administrator
+clears **Read only** in its editor. To go back, choose the agent under **Do it
+with** in the schedule.
+
 ## Cost
 
 The model calls of the run and of everything it delegated. The cost per right

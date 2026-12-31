@@ -952,7 +952,8 @@ CREATE OR REPLACE FUNCTION allgres_public.fn_set_procedure(
   p_procedure_id uuid,
   p_content text DEFAULT NULL,
   p_enabled boolean DEFAULT NULL,
-  p_body text DEFAULT NULL
+  p_body text DEFAULT NULL,
+  p_read_only boolean DEFAULT NULL
 ) RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -993,12 +994,13 @@ BEGIN
       sql_ident = COALESCE(sql_ident, CASE WHEN v_body IS NOT NULL THEN 'proc_' || replace(procedure_id::text, '-', '') END),
       build_status = CASE WHEN v_body_changed AND v_body IS NOT NULL THEN 'pending' ELSE build_status END,
       is_active = COALESCE(p_enabled, is_active),
+      read_only = COALESCE(p_read_only, read_only),
       generation = generation + (CASE WHEN v_changed THEN 1 ELSE 0 END),
       updated_at = now()
   WHERE procedure_id = p_procedure_id;
 
   PERFORM allgres_private.audit('procedures.update', jsonb_build_object(
-    'procedure_id', p_procedure_id, 'changed', v_changed, 'enabled', p_enabled,
+    'procedure_id', p_procedure_id, 'changed', v_changed, 'enabled', p_enabled, 'read_only', p_read_only,
     'generation', p_row.generation + (CASE WHEN v_changed THEN 1 ELSE 0 END)
   ));
   RETURN jsonb_build_object(
