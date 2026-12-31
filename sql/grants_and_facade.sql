@@ -613,7 +613,12 @@ BEGIN
         -- Drafts of procedures that wait for a person.
         'drafts_waiting', (SELECT COALESCE(jsonb_agg(jsonb_build_object('kind_id', kind_id, 'name', name, 'state', state) ORDER BY name), '[]'::jsonb)
           FROM (SELECT k.kind_id, k.name, allgres_private.draft_state(d) AS state FROM allgres_private.procedure_drafts d JOIN allgres_private.work_kinds k USING (kind_id)
-            WHERE d.status IN ('trying', 'failed')) x WHERE state IN ('ready', 'judge', 'wrong', 'failed', 'budget')),
+            WHERE d.status IN ('trying', 'failed', 'approved')) x WHERE state IN ('ready', 'judge', 'wrong', 'failed', 'budget', 'changed', 'differs')),
+        'step_news', allgres_private.step_news(),
+        -- Procedures that leave three or more of their last 20 runs to the agent.
+        'handing_over', (SELECT COALESCE(jsonb_agg(jsonb_build_object('kind_id', kind_id, 'name', name, 'count', h->'count', 'of', h->'of') ORDER BY name), '[]'::jsonb)
+          FROM (SELECT k.kind_id, k.name, allgres_private.schedule_handovers(s.schedule_id) AS h FROM allgres_private.work_kinds k JOIN allgres_private.schedules s USING (schedule_id)
+            WHERE s.procedure_id IS NOT NULL) x WHERE (h->>'count')::int >= 3),
         'team_handoffs_pending', (SELECT count(*) FROM allgres_private.team_handoffs WHERE status = 'pending'),
         'agents', (SELECT count(*) FROM allgres_private.agents WHERE name NOT LIKE 'selftest%'),
         'active_agents', (SELECT count(*) FROM allgres_private.agents WHERE is_active AND name NOT LIKE 'selftest%'),
@@ -2411,6 +2416,10 @@ BEGIN
       PERFORM allgres_private.require_admin_if_accounts_exist(p_request->>'session_token');
       RETURN allgres_public.fn_step_unassign((p_request->>'procedure_id')::uuid, p_request->>'step');
 
+    WHEN 'procedures.steps.dismiss_models' THEN
+      PERFORM allgres_private.require_admin_if_accounts_exist(p_request->>'session_token');
+      RETURN allgres_public.fn_step_dismiss_models((p_request->>'procedure_id')::uuid, p_request->>'step');
+
     WHEN 'procedures.rollback' THEN
       PERFORM allgres_private.require_admin_if_accounts_exist(p_request->>'session_token');
       RETURN allgres_public.fn_rollback_procedure(
@@ -2578,6 +2587,11 @@ BEGIN
       PERFORM allgres_private.require_admin_if_accounts_exist(p_request->>'session_token');
       RETURN allgres_public.fn_work_draft_revise((p_request->>'draft_id')::uuid, p_request->>'note',
         CASE WHEN p_request->>'model' <> '' THEN jsonb_build_object('provider', p_request->>'provider', 'model', p_request->>'model') END);
+
+    WHEN 'work.draft_retry' THEN
+      PERFORM allgres_private.require_admin_if_accounts_exist(p_request->>'session_token');
+      RETURN allgres_public.fn_work_draft_retry((p_request->>'draft_id')::uuid, NULLIF(p_request->>'needed', '')::int, NULLIF(p_request->>'max_cost_usd', '')::numeric,
+        (SELECT user_id FROM allgres_private.session_user(p_request->>'session_token')));
 
     WHEN 'work.draft_approve' THEN
       PERFORM allgres_private.require_admin_if_accounts_exist(p_request->>'session_token');

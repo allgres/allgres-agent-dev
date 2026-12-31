@@ -250,7 +250,7 @@ check function.
 
 At work, an assigned model gets one answer. If it does not fit or does not pass,
 the **original** model answers that step; the steps before it are not asked
-again. Models between the two were never proven, so they are not used. An agent
+again. Models between the two were never proven, so they do not answer it. An agent
 that may not use the assigned model, or a model that is switched off, also means
 the original one.
 
@@ -258,6 +258,24 @@ the original one.
 the step's instructions, format, check function or model, which also stops a
 running trial. Trial calls are at most two at a time, are not part of any run,
 schedule budget or statistic, and go on after a restart.
+
+**When an assigned model keeps being wrong.** Three wrong answers in its last
+20, or in the last 20 a person judged, take it off the step at once. A model
+that cannot be reached is not wrong. The original model does the step, and the
+models above it that were approved in the same trial are tried on what that
+trial left of its budget; the first to get every case right takes over. If there
+is no such model or no money left, the original one stays. Home and the step's
+page say what happened.
+
+**Answers for a person.** Of a step without a check function, one answer in 10
+is put first on its page, and Home counts them: nothing else would notice an
+answer that fits the format and is wrong.
+
+**Hints.** The step's page says when a model that is new, or whose price changed
+since the last trial, is cheaper than the one in use (**Not now** puts that
+away). No model is asked because of it. It also says when the last answers, at
+least 20, all follow a simple rule: always the same, a field of the input as it
+is, or decided by the value of one field. Then code can do the step.
 
 30 right out of 30 means a model is right at least 9 times in 10 (95%
 confidence); 5 out of 5 only says at least 55%.

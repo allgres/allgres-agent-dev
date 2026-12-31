@@ -293,15 +293,20 @@ $fn$;
 -- The assigned model could not do this one: the step's original model answers
 -- it, as if it were the first to be asked. Only this step is asked again. False
 -- when the original model is the one that failed.
-CREATE FUNCTION allgres_private.raise_infer(p_wait uuid)
+-- p_wrong: its answer was refused, as opposed to not coming at all; enough of
+-- these take the model off the step.
+CREATE FUNCTION allgres_private.raise_infer(p_wait uuid, p_wrong boolean DEFAULT false)
 RETURNS boolean LANGUAGE plpgsql SET search_path = allgres_private, pg_temp AS $fn$
 BEGIN
-  UPDATE procedure_waits w SET raised = true, attempts = 0, updated_at = now()
+  UPDATE procedure_waits w SET raised = true, attempts = 0, assigned_ok = CASE WHEN p_wrong THEN false END, updated_at = now()
   FROM procedure_calls c, procedure_steps s
   WHERE w.wait_id = p_wait AND w.status = 'waiting' AND NOT w.raised AND c.call_id = w.call_id
     AND s.procedure_id = c.procedure_id AND s.step = w.step AND usable_step_assignment(s, c.agent_id) IS NOT NULL;
   IF NOT FOUND THEN RETURN false; END IF;
   PERFORM queue_infer(p_wait);
+  IF p_wrong THEN
+    PERFORM review_step_model(c.procedure_id, w.step) FROM procedure_waits w JOIN procedure_calls c USING (call_id) WHERE w.wait_id = p_wait;
+  END IF;
   RETURN true;
 END;
 $fn$;
@@ -338,7 +343,8 @@ BEGIN
     IF NOT raise_infer(p_wait) THEN PERFORM settle_infer(p_wait, NULL, SQLERRM); END IF;
     RETURN;
   END;
-  UPDATE procedure_waits SET attempts = attempts + 1, updated_at = now() WHERE wait_id = p_wait;
+  UPDATE procedure_waits SET attempts = attempts + 1, updated_at = now(),
+    assigned_ok = CASE WHEN NOT w.raised AND v_cfg = s.assigned THEN true ELSE assigned_ok END WHERE wait_id = p_wait;
   INSERT INTO outbound_calls (task_id, kind, url, request_headers, request_body, status, allow_private,
     provider_id, auth_kind, procedure_id, procedure_step, procedure_wait_id)
   VALUES (c.task_id, 'infer', http->>'url', http->'headers', http->'body', 'queued',
@@ -357,7 +363,7 @@ BEGIN
   FROM procedure_waits w JOIN procedure_calls c USING (call_id) JOIN tasks t USING (task_id)
   WHERE w.wait_id = p_wait AND w.status = 'waiting';
   IF NOT FOUND THEN RETURN; END IF;
-  IF v_running AND (p_issue IS NOT NULL OR v_attempts >= 3) AND raise_infer(p_wait) THEN RETURN; END IF;
+  IF v_running AND (p_issue IS NOT NULL OR v_attempts >= 3) AND raise_infer(p_wait, p_issue IS NOT NULL) THEN RETURN; END IF;
   IF v_running AND v_attempts < 3 THEN
     PERFORM queue_infer(p_wait, p_bad_answer, p_issue);
   ELSE

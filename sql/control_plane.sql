@@ -2197,6 +2197,7 @@ CREATE TABLE IF NOT EXISTS allgres_private.procedure_calls (
 );
 CREATE INDEX IF NOT EXISTS procedure_calls_queued_idx
   ON allgres_private.procedure_calls (created_at) WHERE status = 'queued';
+CREATE INDEX IF NOT EXISTS procedure_calls_recent_idx ON allgres_private.procedure_calls (procedure_id, created_at DESC);
 -- 'waiting': stopped at a model step until its answer is stored, then 'queued'
 -- again (sql/procedure_infer.sql).
 ALTER TABLE allgres_private.procedure_calls DROP CONSTRAINT IF EXISTS procedure_calls_status_check;
@@ -2237,7 +2238,11 @@ CREATE TABLE IF NOT EXISTS allgres_private.procedure_steps (
 ALTER TABLE allgres_private.procedure_steps
   ADD COLUMN IF NOT EXISTS check_function_id uuid REFERENCES allgres_private.functions(function_id) ON DELETE SET NULL,
   ADD COLUMN IF NOT EXISTS assigned jsonb,
-  ADD COLUMN IF NOT EXISTS assigned_at timestamptz;
+  ADD COLUMN IF NOT EXISTS assigned_at timestamptz,
+  -- Why the last assigned model was taken off, until someone has read it.
+  ADD COLUMN IF NOT EXISTS slipped jsonb,
+  -- Answers since one was last sent to a person (record_step_case).
+  ADD COLUMN IF NOT EXISTS since_asked int NOT NULL DEFAULT 0;
 
 -- The answers one run already has, so running it again does not ask again.
 CREATE TABLE IF NOT EXISTS allgres_private.procedure_waits (
@@ -2258,6 +2263,9 @@ CREATE TABLE IF NOT EXISTS allgres_private.procedure_waits (
 -- model answers. check_status: 'answer' is there but still being checked.
 ALTER TABLE allgres_private.procedure_waits
   ADD COLUMN IF NOT EXISTS raised boolean NOT NULL DEFAULT false,
+  -- The assigned model answered: true, or false when its answer was refused.
+  -- NULL: another model did, or it could not be asked.
+  ADD COLUMN IF NOT EXISTS assigned_ok boolean,
   ADD COLUMN IF NOT EXISTS check_status text CHECK (check_status IN ('queued', 'in_flight')),
   ADD COLUMN IF NOT EXISTS check_at timestamptz;
 CREATE INDEX IF NOT EXISTS procedure_waits_check_idx ON allgres_private.procedure_waits (check_at) WHERE check_status IS NOT NULL;

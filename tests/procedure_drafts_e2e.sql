@@ -6,7 +6,10 @@
 --   * nobody asks the creator before a person starts it;
 --   * a draft that writes breaks, leaves nothing behind, and is written again once;
 --   * the right draft answers past runs, each at its own time, and a new one;
---   * after approval the schedule needs no turn of the agent.
+--   * after approval the schedule needs no turn of the agent;
+--   * the agent's instructions change: it does the work again, until the
+--     procedure is proven and approved once more (6.3);
+--   * one run in twenty is the agent's, compared with the procedure's.
 DROP TABLE IF EXISTS public.draft_e2e_sales;
 CREATE TABLE public.draft_e2e_sales (day date, amount int);
 INSERT INTO public.draft_e2e_sales SELECT current_date - i, 100 + i FROM generate_series(0, 8) i;
@@ -104,8 +107,6 @@ DECLARE v jsonb;
 BEGIN
   IF (SELECT count(*) FROM allgres_private.work_results JOIN d USING (kind_id)) <> 9 THEN RAISE EXCEPTION 'trials are counted as work'; END IF;
   PERFORM allgres_public.fn_work_draft_approve(draft_id) FROM d;
-  -- What the agent would say is now something else, so that it shows who answers.
-  PERFORM allgres_public.fn_set_policy(agent_id, 'MOCK_SCRIPT: the agent was here') FROM allgres_private.agents WHERE name = 'draft_e2e';
   PERFORM allgres_public.fn_run_schedule_now(schedule_id) FROM allgres_private.schedules WHERE name = 'draft_e2e';
 END;
 $approve$;
@@ -118,5 +119,38 @@ BEGIN
   IF (SELECT array_agg(kind) FROM allgres_private.outbound_calls WHERE task_id = t AND kind IN ('llm', 'infer')) <> ARRAY['infer'] THEN RAISE EXCEPTION 'the agent took a turn'; END IF;
 END;
 $done$;
+
+-- Who took the turns of the schedule's last run, once it is done.
+CREATE TEMP VIEW last_run AS SELECT t.task_id, t.status, t.output->>'answer' AS answer,
+  (SELECT string_agg(DISTINCT kind, ',' ORDER BY kind) FROM allgres_private.outbound_calls o WHERE o.task_id = t.task_id AND kind IN ('llm', 'infer')) AS asked
+  FROM allgres_private.schedules s JOIN allgres_private.tasks t ON t.session_id = s.last_session_id WHERE s.name = 'draft_e2e';
+SELECT allgres_public.fn_set_policy(agent_id, E'Be brief.\nMOCK_SCRIPT: 100: A quiet day') FROM allgres_private.agents WHERE name = 'draft_e2e';
+SELECT allgres_public.fn_run_schedule_now(schedule_id) FROM allgres_private.schedules WHERE name = 'draft_e2e';
+SELECT pg_temp.wait_for('the agent''s run', $$SELECT status = 'completed' FROM last_run$$);
+DO $changed$
+BEGIN
+  IF (SELECT asked FROM last_run) IS DISTINCT FROM 'llm' OR (SELECT j->>'state' || (j->>'changed') FROM d) IS DISTINCT FROM 'changed["instructions"]' THEN RAISE EXCEPTION 'the procedure went on: %, %', (SELECT asked FROM last_run), (SELECT j->'changed' FROM d); END IF;
+  PERFORM allgres_public.fn_work_draft_retry(draft_id, 3, 1) FROM d;
+END;
+$changed$;
+-- Of all the runs so far only this last one was done under the new instructions.
+SELECT pg_temp.wait_for('one run proven again', $$SELECT j->>'state' = 'waiting' AND j->'counts'->>'proven' = '1' AND jsonb_array_length(j->'runs') = 1 FROM d$$);
+SELECT allgres_public.fn_run_schedule_now(schedule_id) FROM allgres_private.schedules, generate_series(1, 2) WHERE name = 'draft_e2e';
+SELECT pg_temp.wait_for('three runs proven again', $$SELECT j->>'state' = 'ready' FROM d$$);
+SELECT allgres_public.fn_work_draft_approve(draft_id) FROM d;
+UPDATE allgres_private.policies SET max_concurrent_tasks = 30 WHERE agent_id = (SELECT agent_id FROM allgres_private.agents WHERE name = 'draft_e2e');
+CREATE TEMP TABLE before AS SELECT count(*) AS n FROM allgres_private.work_results JOIN d USING (kind_id);
+SELECT allgres_public.fn_run_schedule_now(schedule_id) FROM allgres_private.schedules, generate_series(1, 19) WHERE name = 'draft_e2e';
+SELECT pg_temp.wait_for('nineteen runs', $$SELECT count(*) = (SELECT n + 19 FROM before) FROM allgres_private.work_results JOIN d USING (kind_id)$$);
+SELECT allgres_public.fn_run_schedule_now(schedule_id) FROM allgres_private.schedules WHERE name = 'draft_e2e';
+SELECT pg_temp.wait_for('the sample', $$SELECT EXISTS (SELECT 1 FROM d, jsonb_array_elements(j->'runs') r WHERE (r->>'sample')::boolean AND r->>'outcome' = 'right')$$);
+DO $sample$
+BEGIN
+  IF (SELECT asked FROM last_run) IS DISTINCT FROM 'llm' OR (SELECT j->>'state' FROM d) <> 'approved' THEN RAISE EXCEPTION 'the twentieth was not the agent''s: %', (SELECT asked FROM last_run); END IF;
+  -- The nineteen were the procedure's, and the comparison is no result of its own.
+  IF (SELECT count(*) FROM allgres_private.work_results JOIN d USING (kind_id)) <> (SELECT n + 20 FROM before) THEN RAISE EXCEPTION 'the sample was counted twice'; END IF;
+  IF (SELECT count(*) FROM allgres_private.work_results w JOIN d USING (kind_id) JOIN allgres_private.procedure_calls c USING (task_id) WHERE c.direct AND c.error IS NULL) <> 20 THEN RAISE EXCEPTION 'the procedure did not do the others'; END IF;
+END;
+$sample$;
 DELETE FROM allgres_private.schedules WHERE name = 'draft_e2e';
 \echo procedure drafts e2e passed

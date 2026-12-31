@@ -55,20 +55,23 @@ $fn$;
 -- so that it stays the same when the body runs again.
 CREATE FUNCTION allgres_private.fire_schedule(p_schedule uuid, p_due timestamptz)
 RETURNS jsonb LANGUAGE plpgsql SET search_path = allgres_private, allgres_public, pg_temp AS $fn$
-DECLARE s schedules%ROWTYPE; p procedures%ROWTYPE; v_created jsonb; v_task uuid; v_problem text;
+DECLARE s schedules%ROWTYPE; p procedures%ROWTYPE; d procedure_drafts%ROWTYPE; v_created jsonb; v_task uuid; v_problem text;
 BEGIN
   SELECT * INTO STRICT s FROM schedules WHERE schedule_id = p_schedule;
   v_created := fn_create_session(s.agent_id, s.goal, NULL, s.schedule_id);
   IF s.procedure_id IS NULL THEN RETURN v_created; END IF;
   v_task := (v_created->>'task_id')::uuid;
   SELECT * INTO p FROM procedures WHERE procedure_id = s.procedure_id;
+  -- Set when the procedure was proven on this schedule's work and approved for it.
+  SELECT x.* INTO d FROM procedure_drafts x JOIN work_kinds k USING (kind_id) WHERE k.schedule_id = p_schedule AND x.procedure_id = s.procedure_id AND x.status = 'approved';
   v_problem := CASE
     WHEN NOT p.is_active THEN 'the procedure is switched off'
     WHEN p.body IS NULL OR p.build_status <> 'built' THEN 'the procedure is not built'
+    WHEN cardinality(draft_changed(d)) > 0 THEN 'changed since the procedure was approved: ' || array_to_string(draft_changed(d), ', ')
     WHEN NOT agent_has_permission(s.agent_id, 'procedure', p.name) THEN 'the agent may no longer run the procedure' END;
   IF v_problem IS NOT NULL THEN
     PERFORM hand_over(v_task, NULL, p.name, v_problem);
-  ELSE
+  ELSIF NOT take_sample(d, v_task) THEN
     INSERT INTO procedure_calls (task_id, procedure_id, agent_id, args, direct)
     VALUES (v_task, p.procedure_id, s.agent_id, jsonb_build_object('scheduled_at', p_due) || s.procedure_args, true);
   END IF;

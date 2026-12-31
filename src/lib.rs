@@ -178,7 +178,8 @@ extension_sql_file!("../sql/work_kinds.sql", name = "work_kinds", requires = ["p
 extension_sql_file!("../sql/step_trials.sql", name = "step_trials", requires = ["work_kinds"]);
 // The creator writes a procedure for a schedule's work; it is tried first (A4).
 extension_sql_file!("../sql/procedure_drafts.sql", name = "procedure_drafts", requires = ["step_trials"]);
-extension_sql_file!("../sql/selftest.sql", requires = ["procedure_drafts"]);
+extension_sql_file!("../sql/selftest_adjust.sql", name = "selftest_adjust", requires = ["procedure_drafts"]);
+extension_sql_file!("../sql/selftest.sql", requires = ["selftest_adjust"]);
 extension_sql_file!("../sql/grants_and_facade.sql", requires = ["selftest"], finalize);
 
 #[pg_schema]

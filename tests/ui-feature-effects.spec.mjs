@@ -450,6 +450,31 @@ test('a cheaper model is found for a step: nothing is asked before Start, the ri
   await page.locator('#stUndo').click();
   await expect(page.locator('#stNow')).toHaveText('fx-large');
   await expect(page.locator('#stUndo')).toHaveCount(0);
+
+  // A cheaper model appears: Home tells, nothing is asked, and "Not now" ends it.
+  need(await api(page, { action: 'models.registry_add', provider: prov, model: 'fx-fresh' }));
+  need(await api(page, { action: 'model_prices.set', provider_id, model: 'fx-fresh', input_price_per_1k: 0.0005, output_price_per_1k: 0.0005 }));
+  const news = page.locator('[data-news]', { hasText: name });
+  await go(page, 'Home');
+  await expect(news).toHaveAttribute('data-news', 'new_models');
+  await news.getByRole('button', { name: 'Open' }).click();
+  await expect(page.locator('#stNew')).toContainText('fx-fresh');
+  await page.locator('#stNotNow').click();
+  await expect(page.locator('#stNew')).toHaveCount(0);
+  expect((await step()).trials).toHaveLength(1);
+
+  // Assigned again, and wrong three times by a person's word: it is taken off, and Home tells.
+  await page.locator('tr', { hasText: prov + ' / fx-medium' }).locator('.stCand').check();
+  await page.locator('#stStart').click();
+  await expect(page.locator('#stNow')).toHaveText('fx-medium', { timeout: 40000 });
+  for (let i = 0; i < 3; i++) need(await api(page, { action: 'schedules.run_now', schedule_id: sched }));
+  await expect.poll(async () => (await api(page, { action: 'procedures.get', procedure_id: id })).steps[0].calls, { timeout: 30000 }).toBe(5);
+  await page.locator('[data-case]', { hasText: 'It crashes' }).locator('.stWrong').click();
+  await page.locator('#csExpected').fill('wish');
+  await page.locator('#csSave').click();
+  await expect(page.locator('#stSlipped')).toContainText('3 of 3 wrong');
+  await expect(page.locator('#stSlipped')).toContainText('no other approved model');
+  await expect(page.locator('#stNow')).toHaveText('fx-large');
 });
 
 test('a schedule\'s work is turned into a procedure: written by the creator, tried, judged, approved, and then no agent takes a turn', async ({ page }) => {
@@ -477,6 +502,7 @@ test('a schedule\'s work is turned into a procedure: written by the creator, tri
   const panel = page.locator('#wkDraft');
   await expect(panel).toHaveAttribute('data-state', 'none');
   expect((await get()).draft).toBeNull();
+  await expect(page.locator('#wdNeeded')).toHaveValue('30');
   await page.locator('#wdNeeded').fill('3');
   // The creator has no model of its own here: the schedule's agent's is offered.
   await expect(page.locator('#wdWriter')).toContainText(prov + ' / allgres-mock');
@@ -512,6 +538,28 @@ test('a schedule\'s work is turned into a procedure: written by the creator, tri
   const s = need(await api(page, { action: 'schedules.run_now', schedule_id: sched }));
   expect((await finished(page, s.session_id)).tasks[0].status).toBe('completed');
   await expect.poll(async () => (await get()).results[0].answer, { timeout: 20000 }).toBe('all  is well');
+
+  // The agent's instructions change: the work goes back to it, Home says so, and the procedure is tried again.
+  need(await api(page, { action: 'agents.update', agent_id: agent, system_prompt: 'Be brief.\nMOCK_SCRIPT: all is well' }));
+  await go(page, 'Home');
+  await page.locator('.hmDraft[data-id="' + kind + '"]').click();
+  await expect(panel).toHaveAttribute('data-state', 'changed');
+  await expect(page.locator('#wdChanged')).toContainText('instructions');
+  const back = need(await api(page, { action: 'schedules.run_now', schedule_id: sched }));
+  expect((await finished(page, back.session_id)).tasks[0].status).toBe('completed');
+  await expect.poll(async () => (await get()).results[0].answer, { timeout: 20000 }).toBe('all is well');
+  await page.locator('#wdRetry').click();
+  await expect(page.locator('#wdNeeded')).toHaveValue('3');
+  await page.locator('#wdGo').click();
+  await expect(panel).toHaveAttribute('data-state', 'waiting', { timeout: 30000 });
+  await expect(page.locator('#wdProven')).toHaveText('1 of 3');
+  for (let i = 0; i < 2; i++) need(await api(page, { action: 'schedules.run_now', schedule_id: sched }));
+  await expect.poll(async () => (await get()).draft.state, { timeout: 40000 }).toBe('ready');
+  await go(page, 'Home');
+  await page.locator('.hmDraft[data-id="' + kind + '"]').click();
+  page.once('dialog', d => d.accept());
+  await page.locator('#wdApprove').click();
+  await expect(panel).toHaveAttribute('data-state', 'approved');
 
   // It is an ordinary procedure now, which may only read until someone says otherwise.
   const id = (await get()).procedure_id;

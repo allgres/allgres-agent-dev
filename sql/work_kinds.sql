@@ -124,7 +124,7 @@ BEGIN
     format_issue = EXCLUDED.format_issue, steps = EXCLUDED.steps, check_status = EXCLUDED.check_status, check_pass = NULL, check_reason = NULL,
     check_at = NULL, person_correct = NULL, expected = NULL, person_user_id = NULL, person_at = NULL;
   -- A draft procedure is being tried: let it do the same work, to compare.
-  IF p_new AND v_ok THEN PERFORM add_draft_run(p_kind, t.task_id); END IF;
+  IF p_new THEN PERFORM add_draft_run(p_kind, t.task_id); END IF;
 END;
 $fn$;
 
@@ -372,7 +372,7 @@ BEGIN
   END IF;
   RETURN jsonb_build_object('ok', true, 'kind', work_kind_json(p_kind), 'shape', work_shape(p_kind),
     -- The model steps of the procedure its schedule runs.
-    'procedure_id', v_procedure, 'steps', CASE WHEN v_procedure IS NOT NULL THEN procedure_steps_json(v_procedure) END,
+    'procedure_id', v_procedure, 'handovers', CASE WHEN v_procedure IS NOT NULL THEN schedule_handovers((SELECT schedule_id FROM work_kinds WHERE kind_id = p_kind)) END, 'steps', CASE WHEN v_procedure IS NOT NULL THEN procedure_steps_json(v_procedure) END,
     -- The procedure being written for it, or the last one approved.
     'draft', CASE WHEN v_draft IS NOT NULL THEN draft_json(v_draft) END,
     'draft_writer', draft_writer_default(p_kind), 'results', COALESCE((
