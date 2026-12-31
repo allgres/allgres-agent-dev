@@ -1,6 +1,6 @@
 # 적응형 실행 설계: 코드로 할 일은 코드로, 추론은 맞는 모델로
 
-> 상태: **A2의 앞부분(4.2의 `fn_infer`, 4.3의 멈췄다 다시 실행, 비용 기록)이 구현되었습니다.** 사용법은 [procedures.md](procedures.md)의 "Model steps"에 있습니다. 나머지(`fallback`, 스케줄에서 바로 실행, A1, A3~A7)는 기획입니다. 원칙은 [improvement-plan.md](improvement-plan.md) 3장을 따릅니다. 테이블과 열 이름은 구현할 때 확정합니다.
+> 상태: **A2(4.2의 `fn_infer`, 4.3의 멈췄다 다시 실행, 4.4의 넘기기, 스케줄에서 바로 실행, 비용 기록)가 구현되었습니다.** 사용법은 [procedures.md](procedures.md)의 "Model steps", "Handing over", "Run from a schedule"에 있습니다. 나머지(A1, A3~A7)는 기획입니다. 원칙은 [improvement-plan.md](improvement-plan.md) 3장을 따릅니다. 테이블과 열 이름은 구현할 때 확정합니다.
 
 ## 1. 목표와 범위
 
@@ -51,7 +51,7 @@
 - 작업을 종류로 묶는 개념이 없습니다.
 - 제안된 코드는 컴파일만 해 보고 실행하지 않습니다(`proposal_test_report`의 `ran: false`).
 - `creator`는 프로시저의 사용 문서(`content`)만 제안할 수 있고 본문은 제안하지 못합니다.
-- 스케줄은 항상 에이전트를 부릅니다. 프로시저를 바로 실행할 수 없습니다.
+- 스케줄은 항상 에이전트를 부릅니다. 프로시저를 바로 실행할 수 없습니다. (A2에서 해결)
 
 **프로시저의 모델 호출에서 보완할 점**
 

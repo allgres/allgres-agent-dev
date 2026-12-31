@@ -112,7 +112,8 @@ where
         pg_sys::MemoryContextSwitchTo(old_context);
     }
 
-    let result = PgTryBuilder::new(f)
+    // The outer Err is an error that was caught, and already rolled back here.
+    let caught = PgTryBuilder::new(|| Ok(f()))
         .catch_others(|caught| {
             let error = match &caught {
                 pg_sys::panic::CaughtError::PostgresError(e)
@@ -133,16 +134,21 @@ where
         })
         .execute();
 
-    if result.is_ok() {
+    // An Err that `f` returned undoes its writes too.
+    if let Ok(result) = &caught {
         unsafe {
             pg_sys::MemoryContextSwitchTo(old_context);
-            pg_sys::ReleaseCurrentSubTransaction();
+            if result.is_ok() {
+                pg_sys::ReleaseCurrentSubTransaction();
+            } else {
+                pg_sys::RollbackAndReleaseCurrentSubTransaction();
+            }
             pg_sys::MemoryContextSwitchTo(old_context);
             pg_sys::CurrentResourceOwner = old_owner;
         }
     }
 
-    result
+    caught.and_then(|result| result)
 }
 
 /// Runs one already-validated agent statement as the agent's own sandboxed

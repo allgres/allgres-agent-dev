@@ -585,6 +585,13 @@
    "Different inputs in one run, at most": "한 번 실행할 때 서로 다른 입력의 최대 수",
    "Use the agent's model": "에이전트의 모델 사용",
    "Save step": "단계 저장",
+   "Procedure: {0}": "프로시저: {0}",
+   "The agent took over the last run: {0}": "지난 실행은 에이전트가 이어받았습니다: {0}",
+   "Do it with": "실행 방법",
+   "The agent": "에이전트",
+   "A procedure runs without the agent's model. If it cannot do the work, the agent takes over with the goal.": "프로시저는 에이전트의 모델 없이 실행됩니다. 프로시저가 처리하지 못하면 에이전트가 목표를 받아 이어서 합니다.",
+   "Procedure arguments (JSON)": "프로시저 인자 (JSON)",
+   "Procedure arguments are not valid JSON": "프로시저 인자가 올바른 JSON이 아닙니다",
    "Calls: {0}": "호출 {0}회",
    "Instructions": "지시문"
   },

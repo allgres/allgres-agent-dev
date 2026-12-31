@@ -185,7 +185,10 @@ fn run_procedure_call(
             unsafe {
                 disable_timeout(PG_STATEMENT_TIMEOUT_ID, false);
             }
-            r
+            match r {
+                Ok(v) if v.get("fallback") == Some(&Value::Bool(true)) => Err(Stopped::Fallback(v)),
+                r => r,
+            }
         }, Stopped::from_error)
     })
 }
@@ -194,6 +197,9 @@ fn run_procedure_call(
 enum Stopped {
     /// At a model step that has no answer yet: `{"step": ..., "input": ...}`.
     Waiting(Value),
+    /// The body returned `{"fallback": true, "reason": ...}`: it met something it
+    /// was not written for. Its writes are rolled back, and the agent goes on.
+    Fallback(Value),
     Failed(String),
 }
 
@@ -287,7 +293,7 @@ pub(crate) fn pump_procedure_calls() -> usize {
         let args = call.get("args").cloned().unwrap_or_else(|| json!({}));
         let pg_role = call.get("pg_role").and_then(Value::as_str);
         match run_procedure_call(call_id, sql_ident, &args, pg_role) {
-            Ok(v) => submit_procedure_call_result(call_id, Ok(v)),
+            Ok(v) | Err(Stopped::Fallback(v)) => submit_procedure_call_result(call_id, Ok(v)),
             Err(Stopped::Failed(e)) => submit_procedure_call_result(call_id, Err(e)),
             Err(Stopped::Waiting(request)) => suspend_procedure_call(call_id, request),
         }

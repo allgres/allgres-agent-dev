@@ -4,6 +4,9 @@ All notable changes will be documented here.
 
 ## Unreleased
 
+- **Schedules now fire by themselves.** The runtime worker never called `fn_run_schedules`, so a schedule only ran through **Run now**. After this update every enabled schedule that is due runs once at once and then at its interval: switch off the ones you do not want before updating.
+- **A schedule can run a procedure** in place of its agent (docs/procedures.md, "Run from a schedule"): **Do it with** in the schedule's form, `procedure_id`/`procedure_args` in `schedules.create` and `schedules.update`. No agent turn is spent. When the procedure returns `{"fallback": true, "reason": ...}`, fails or never finishes, its writes are undone and the agent takes the same task over, with the reason and the model steps' answers.
+- A procedure that returns `{"fallback": true}` to an agent has its writes undone too.
 - **Model steps in procedures** (docs/procedures.md, first part of docs/adaptive-execution.md). A procedure body asks a model by step name, `fn_infer('classify', input)`; the step's instructions, answer format and model are set in the procedure's editor under **Model steps** (`procedures.steps.save`, `procedures.steps.delete`; `procedures.get` returns `steps`). While the model thinks the body is stopped and rolled back, other tasks and the dashboard go on, and the body runs again with the stored answer, also after a restart. Answers are checked against the format and asked again up to three times. Tokens and cost are recorded per call and count toward a schedule's budget. `fn_llm_complete` still works as before, but holds up the worker; new procedures should use `fn_infer`.
 - Fixed: a message typed in a room while the room was being refreshed was lost.
 - Fixed: **New chat** could leave the page on "Pick a conversation" when the list was refreshed at the same moment, or have the new chat covered by a room that finished loading late.

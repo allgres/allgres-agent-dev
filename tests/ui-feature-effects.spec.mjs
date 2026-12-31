@@ -20,7 +20,7 @@ async function login(page, username, password) {
   await page.locator('#liGo').click();
   await expect(page.locator('#whoami')).toContainText(username);
 }
-const HUB = { Chat: ['Chat', 'Chat'], Agents: ['Agents'], 'Models & prices': ['Connections', 'Models & prices'] };
+const HUB = { Chat: ['Chat', 'Chat'], Agents: ['Agents'], Activity: ['Activity', 'Activity'], Schedules: ['Activity', 'Schedules'], 'Models & prices': ['Connections', 'Models & prices'] };
 async function go(page, label) {
   const [nav, tab] = HUB[label] || [label];
   await page.locator('#nav').getByRole('button', { name: nav, exact: true }).click();
@@ -249,6 +249,45 @@ test('a model step added to a procedure is asked, answered and counted', async (
   expect(JSON.stringify(s)).toMatch(/"kind":\s*"bug"/);
   await open();
   await expect(page.locator('#pcSteps')).toContainText('Calls: 1');
+});
+
+test('a schedule set to a procedure runs it without the agent, and says when the agent took over', async ({ page }) => {
+  test.setTimeout(90000);
+  const S = Date.now().toString(36);
+  await login(page, 'ui_admin', 'ui-admin-password');
+  await seed(page);
+  const agent = await makeAgent(page, 'fx_sched' + S, 'Answers briefly.');
+  const name = 'fx_daily_' + S;
+  const id = need(await api(page, { action: 'procedures.create', name, content: 'Daily numbers.',
+    body: "BEGIN IF p_args->>'region' = 'mars' THEN p_result := '{\"fallback\":true,\"reason\":\"unknown region\"}'; ELSE p_result := '{\"answer\":\"12 orders\"}'; END IF; END" })).procedure_id;
+  await expect.poll(async () => (await api(page, { action: 'procedures.get', procedure_id: id })).procedure.build_status, { timeout: 20000 }).toBe('built');
+  need(await api(page, { action: 'permissions.grant', agent_id: agent, type: 'procedure', ref: name }));
+
+  await go(page, 'Schedules');
+  await page.locator('#newSched').click();
+  await page.locator('#nscName').fill('fx-daily-' + S);
+  await page.locator('#nscAgent').selectOption(agent);
+  await page.locator('#nscGoal').fill('Report the orders of the day.');
+  await expect(page.locator('#scArgs')).toBeHidden();
+  await page.locator('#scProc').selectOption(id);
+  await page.locator('#scArgs').fill('{"region":"seoul"}');
+  await page.locator('#saveNewSched').click();
+  const row = page.locator('#view tr', { hasText: 'fx-daily-' + S });
+  await expect(row).toContainText('Procedure: ' + name);
+  const get = async () => (await api(page, { action: 'schedules.list' })).schedules.find(s => s.name === 'fx-daily-' + S);
+  const run = async () => { const s = await get(); return s.last_session_id ? (await api(page, { action: 'sessions.get', session_id: s.last_session_id })) : null; };
+  // It is due at once, and nobody presses anything.
+  await expect.poll(async () => JSON.stringify(await run()), { timeout: 30000 }).toContain('12 orders');
+
+  await row.getByRole('button', { name: 'Edit' }).click();
+  await page.locator('#scArgs').fill('{"region":"mars"}');
+  await page.locator('#saveSched').click();
+  await expect.poll(async () => (await get()).procedure_args.region).toBe('mars');
+  await row.getByRole('button', { name: 'Run now' }).click();
+  await expect.poll(async () => { const s = await get(); return s.last_handover; }, { timeout: 30000 }).toBe('unknown region');
+  await go(page, 'Activity');
+  await go(page, 'Schedules');
+  await expect(row).toContainText('The agent took over the last run: unknown region');
 });
 
 test('a new chat is not covered by a room that finishes loading late', async ({ page }) => {

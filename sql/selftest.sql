@@ -5388,6 +5388,7 @@ v := v || allgres_private.delegation_prompt_selftest_cases();
   v := v || allgres_private.inference_settings_selftest_cases();
   v := v || allgres_private.agent_models_selftest_cases();
   v := v || allgres_private.procedure_infer_selftest_cases();
+  v := v || allgres_private.procedure_schedule_selftest_cases();
   v := v || allgres_private.agent_clone_selftest_cases();
   v := v || allgres_private.user_prefs_selftest_cases();
   v := v || allgres_private.provider_test_selftest_cases();
@@ -8974,6 +8975,96 @@ BEGIN
     AND NOT has_table_privilege('sandbox', 'allgres_private.procedure_waits', 'SELECT')
     AND NOT has_table_privilege('sandbox', 'allgres_private.procedure_steps', 'SELECT');
   v := v || jsonb_build_array(jsonb_build_object('name', 'an_agent_role_can_only_call_fn_infer', 'ok', ok));
+  RETURN v;
+END;
+$fn$;
+
+-- Schedules that run a procedure (sql/procedure_schedules.sql).
+CREATE OR REPLACE FUNCTION allgres_private.procedure_schedule_selftest_cases()
+RETURNS jsonb
+LANGUAGE plpgsql
+SET search_path = allgres_private, allgres_public, pg_temp
+AS $fn$
+DECLARE
+  v jsonb := '[]'::jsonb;
+  ok boolean;
+  a uuid; p uuid; sc uuid; t uuid; t2 uuid; v_call uuid; r jsonb; c record;
+BEGIN
+  a := (fn_create_agent('zz19_agent', 'x')->>'agent_id')::uuid;
+  PERFORM fn_set_policy(a, NULL, NULL, NULL, '{"provider":"zz18_p","model":"m"}'::jsonb);
+  UPDATE policies SET max_concurrent_tasks = 1 WHERE agent_id = a;
+  p := (fn_create_procedure('zz19_proc', 'x', 'BEGIN p_result := p_args; END')->>'procedure_id')::uuid;
+
+  BEGIN
+    PERFORM fn_create_schedule('zz19_s', a, 'selftest s', 3600, p_procedure_id => p);
+    ok := false;
+  EXCEPTION WHEN OTHERS THEN ok := SQLERRM LIKE '%may not run procedure%';
+  END;
+  PERFORM fn_grant_permission(a, 'procedure', 'zz19_proc');
+  BEGIN
+    PERFORM fn_create_schedule('zz19_s', a, 'selftest s', 3600, p_procedure_id => p, p_procedure_args => '[1]');
+    ok := false;
+  EXCEPTION WHEN OTHERS THEN ok := ok AND SQLERRM LIKE '%JSON object%';
+  END;
+  v := v || jsonb_build_array(jsonb_build_object('name', 'a_schedules_procedure_is_checked_when_saved', 'ok', ok));
+
+  -- Being built: the schedule waits instead of spending an agent's run.
+  sc := (fn_create_schedule('zz19_s', a, 'selftest s', 3600, p_start_at => '2026-01-02 03:04:05+00', p_procedure_id => p,
+    p_procedure_args => '{"n":1}')->>'schedule_id')::uuid;
+  PERFORM fn_run_schedules();
+  ok := (SELECT run_count = 0 AND next_run_at < now() FROM schedules WHERE schedule_id = sc);
+  UPDATE procedures SET build_status = 'built' WHERE procedure_id = p;
+  PERFORM fn_run_schedules();
+  SELECT task_id INTO t FROM tasks WHERE session_id = (SELECT last_session_id FROM schedules WHERE schedule_id = sc);
+  SELECT * INTO c FROM procedure_calls WHERE task_id = t;
+  ok := ok AND c.direct AND c.procedure_id = p AND c.args->>'n' = '1' AND (c.args->>'scheduled_at')::timestamptz = '2026-01-02 03:04:05+00';
+  v := v || jsonb_build_array(jsonb_build_object('name', 'a_due_schedule_queues_its_procedure', 'ok', ok));
+
+  -- One place for this agent: the second run waits for the first.
+  t2 := (fn_run_schedule_now(sc)->>'task_id')::uuid;
+  PERFORM fn_dispatch_tasks();
+  ok := (SELECT status FROM tasks WHERE task_id = t) = 'running' AND (SELECT status FROM tasks WHERE task_id = t2) = 'queued'
+    AND NOT EXISTS (SELECT 1 FROM outbound_calls WHERE task_id IN (t, t2));
+  v := v || jsonb_build_array(jsonb_build_object('name', 'a_scheduled_procedure_takes_one_of_its_agents_places', 'ok', ok));
+
+  UPDATE procedure_calls SET status = 'in_flight' WHERE call_id = c.call_id;
+  PERFORM fn_complete_procedure_call(c.call_id, true, '{"answer":"all good","rows":3}', NULL);
+  ok := (SELECT status = 'completed' AND output->'result'->>'rows' = '3' FROM tasks WHERE task_id = t)
+    AND (SELECT status = 'completed' AND final_answer = 'all good' FROM sessions WHERE session_id = (SELECT session_id FROM tasks WHERE task_id = t));
+  v := v || jsonb_build_array(jsonb_build_object('name', 'a_scheduled_procedures_result_is_the_answer', 'ok', ok));
+
+  -- It could not: the agent goes on in the same task, with the step answers.
+  PERFORM fn_dispatch_tasks();
+  SELECT call_id INTO v_call FROM procedure_calls WHERE task_id = t2;
+  UPDATE procedure_calls SET status = 'in_flight' WHERE call_id = v_call;
+  INSERT INTO procedure_waits (call_id, step, input, input_hash, status, answer) VALUES (v_call, 's', '"in"', 'h', 'answered', '"out"');
+  PERFORM fn_complete_procedure_call(v_call, true, '{"fallback":true,"reason":"new region"}', NULL);
+  SELECT content INTO r FROM execution_logs WHERE task_id = t2 AND role = 'procedure';
+  ok := r->>'reason' = 'new region' AND r->'step_answers'->0->>'answer' = '"out"'
+    AND (SELECT status FROM tasks WHERE task_id = t2) = 'running';
+  r := fn_next_step(t2);
+  ok := ok AND r->>'action' = 'call_llm' AND r->'messages' @> '[{"role":"user","content":"selftest s"}]' AND r->>'messages' LIKE '%new region%';
+  v := v || jsonb_build_array(jsonb_build_object('name', 'a_procedure_that_falls_back_hands_over_to_the_agent', 'ok', ok));
+  PERFORM fn_cancel_session((SELECT session_id FROM tasks WHERE task_id = t2), 'selftest');
+
+  -- Lost in the middle (a crash, a hang): handed over as well.
+  t := (fn_run_schedule_now(sc)->>'task_id')::uuid;
+  UPDATE tasks SET status = 'running' WHERE task_id = t;
+  UPDATE procedure_calls SET status = 'in_flight', updated_at = now() - interval '1 hour' WHERE task_id = t;
+  PERFORM fn_watchdog(90);
+  ok := EXISTS (SELECT 1 FROM execution_logs WHERE task_id = t AND content @> '{"handed_over":true,"reason":"it did not finish"}');
+  v := v || jsonb_build_array(jsonb_build_object('name', 'a_scheduled_procedure_that_never_finished_is_handed_over', 'ok', ok));
+  PERFORM fn_cancel_session((SELECT session_id FROM tasks WHERE task_id = t), 'selftest');
+
+  -- The agent does the work when the procedure cannot run at all.
+  PERFORM fn_revoke_permission(a, 'procedure', 'zz19_proc');
+  t := (fn_run_schedule_now(sc)->>'task_id')::uuid;
+  ok := NOT EXISTS (SELECT 1 FROM procedure_calls WHERE task_id = t)
+    AND EXISTS (SELECT 1 FROM execution_logs WHERE task_id = t AND content->>'reason' LIKE '%may no longer%');
+  PERFORM fn_cancel_session((SELECT session_id FROM tasks WHERE task_id = t), 'selftest');
+  DELETE FROM procedures WHERE procedure_id = p;
+  ok := ok AND (SELECT procedure_id IS NULL FROM schedules WHERE schedule_id = sc);
+  v := v || jsonb_build_array(jsonb_build_object('name', 'a_schedule_without_a_usable_procedure_runs_its_agent', 'ok', ok));
   RETURN v;
 END;
 $fn$;

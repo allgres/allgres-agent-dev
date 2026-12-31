@@ -1796,6 +1796,8 @@
       "max_cost_usd",
       "max_runs",
       "name",
+      "procedure_args",
+      "procedure_id",
       "session_token",
       "start_at"
     ]
@@ -1809,12 +1811,15 @@
       "clear_ends_at",
       "clear_max_cost_usd",
       "clear_max_runs",
+      "clear_procedure",
       "ends_at",
       "goal",
       "interval_seconds",
       "is_active",
       "max_cost_usd",
       "max_runs",
+      "procedure_args",
+      "procedure_id",
       "schedule_id",
       "session_token"
     ]

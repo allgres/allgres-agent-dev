@@ -212,6 +212,44 @@ work, and are added up per step in the editor. A person's approval of a run
 covers its steps as they were: changing one asks again. Steps belong to the
 procedure the agent runs; a procedure called from inside it uses that one's.
 
+### Handing over: `{"fallback": true}`
+
+A body that meets something it was not written for should not guess. It ends
+with
+
+```sql
+p_result := jsonb_build_object('fallback', true, 'reason', 'unknown region: ' || v_region);
+RETURN;
+```
+
+and everything it wrote is rolled back, exactly as after an error. When an
+agent ran the procedure, the agent gets the reason and goes on another way.
+When a schedule ran it (next), the schedule's agent takes the work over.
+
+### Run from a schedule
+
+A schedule can do its work with a procedure instead of its agent (**Do it with**
+in the schedule's form, or `procedure_id` and `procedure_args` in
+`schedules.create`/`schedules.update`). No agent turn is spent; only model steps
+call a model. The run is still a session of the schedule's agent, so its
+permissions, execution rules, approvals and `max_concurrent_tasks` apply, and it
+is seen in Activity like any other. The agent must have the permission for the
+procedure when the schedule is saved.
+
+- `p_args` is the schedule's arguments plus `scheduled_at`, the time the run was
+  due. Use that instead of `now()` in a model step's input.
+- The answer of the run is `p_result->>'answer'`, or the whole result as text.
+- **If the procedure cannot do it** (it falls back, raises an error, or never
+  finishes) its writes are undone and the agent goes on in the same task: it
+  gets the schedule's goal, the reason, and the answers the model steps already
+  gave. So keep the goal written for the agent. The Schedules page shows the
+  reason of the last run that was handed over.
+- The agent also does the work when the procedure is switched off, failed to
+  build, or may no longer be run by the agent. While an edited procedure is
+  being built, the run waits.
+- A rule that denies the procedure, or a person who rejects its approval, ends
+  the run: it is not handed over.
+
 ### A Procedure body's own `call_llm`-style helper: `fn_llm_complete`
 
 **Use `fn_infer` in new procedures.** This older helper keeps the whole worker

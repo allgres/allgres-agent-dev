@@ -2477,10 +2477,17 @@ BEGIN
           'goal', sc.goal, 'interval_seconds', sc.interval_seconds, 'next_run_at', sc.next_run_at,
           'is_active', sc.is_active, 'max_runs', sc.max_runs, 'run_count', sc.run_count,
           'ends_at', sc.ends_at, 'last_run_at', sc.last_run_at, 'last_session_id', sc.last_session_id,
-          'max_cost_usd', sc.max_cost_usd, 'spent_cost_usd', sc.spent_cost_usd
+          'max_cost_usd', sc.max_cost_usd, 'spent_cost_usd', sc.spent_cost_usd,
+          'procedure_id', sc.procedure_id, 'procedure', p.name, 'procedure_args', sc.procedure_args,
+          -- Why the agent had to take over the last run, if it did.
+          'last_handover', (SELECT l.content->>'reason' FROM allgres_private.tasks t
+            JOIN allgres_private.execution_logs l USING (task_id)
+            WHERE sc.procedure_id IS NOT NULL AND t.session_id = sc.last_session_id AND t.parent_task_id IS NULL
+              AND l.role = 'procedure' AND l.content @> '{"handed_over": true}' LIMIT 1)
         ) ORDER BY sc.name)
         FROM allgres_private.schedules sc
         JOIN allgres_private.agents a USING (agent_id)
+        LEFT JOIN allgres_private.procedures p ON p.procedure_id = sc.procedure_id
       ), '[]'::jsonb));
 
     WHEN 'schedules.create' THEN
@@ -2493,7 +2500,9 @@ BEGIN
         NULLIF(p_request->>'max_runs', '')::int,
         NULLIF(p_request->>'ends_at', '')::timestamptz,
         NULLIF(p_request->>'start_at', '')::timestamptz,
-        NULLIF(p_request->>'max_cost_usd', '')::numeric
+        NULLIF(p_request->>'max_cost_usd', '')::numeric,
+        NULLIF(p_request->>'procedure_id', '')::uuid,
+        p_request->'procedure_args'
       );
 
     WHEN 'schedules.update' THEN
@@ -2508,7 +2517,10 @@ BEGIN
         NULLIF(p_request->>'ends_at', '')::timestamptz,
         COALESCE((p_request->>'clear_ends_at')::boolean, false),
         NULLIF(p_request->>'max_cost_usd', '')::numeric,
-        COALESCE((p_request->>'clear_max_cost_usd')::boolean, false)
+        COALESCE((p_request->>'clear_max_cost_usd')::boolean, false),
+        NULLIF(p_request->>'procedure_id', '')::uuid,
+        COALESCE((p_request->>'clear_procedure')::boolean, false),
+        p_request->'procedure_args'
       );
 
     WHEN 'schedules.delete' THEN

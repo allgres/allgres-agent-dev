@@ -909,7 +909,7 @@ CREATE INDEX IF NOT EXISTS sessions_project_idx
 -- run, most recently when, against which session" -- queryable in
 -- PostgreSQL like everything else here, not held anywhere in worker memory.
 -- Firing is a plain now() >= next_run_at poll (fn_run_schedules, called
--- from fn_pump alongside fn_watchdog/fn_dispatch_tasks), not pg_cron or any
+-- by the worker between fn_watchdog and fn_dispatch_tasks), not pg_cron or any
 -- external scheduler -- one less extension dependency, and the same
 -- restart-survives-for-free property every other queue in this file
 -- already has: state is a row, not a timer running somewhere.
@@ -2202,6 +2202,14 @@ CREATE INDEX IF NOT EXISTS procedure_calls_queued_idx
 ALTER TABLE allgres_private.procedure_calls DROP CONSTRAINT IF EXISTS procedure_calls_status_check;
 ALTER TABLE allgres_private.procedure_calls ADD CONSTRAINT procedure_calls_status_check
   CHECK (status IN ('queued', 'in_flight', 'waiting', 'harvested', 'lost'));
+
+-- A schedule may run a procedure in place of its agent's turns; the agent takes
+-- over when the procedure cannot do the work (sql/procedure_schedules.sql).
+-- 'direct': this call is the whole task, not one step of an agent's.
+ALTER TABLE allgres_private.procedure_calls ADD COLUMN IF NOT EXISTS direct boolean NOT NULL DEFAULT false;
+ALTER TABLE allgres_private.schedules
+  ADD COLUMN IF NOT EXISTS procedure_id uuid REFERENCES allgres_private.procedures(procedure_id) ON DELETE SET NULL,
+  ADD COLUMN IF NOT EXISTS procedure_args jsonb NOT NULL DEFAULT '{}'::jsonb;
 
 -- What a procedure's model steps ask. max_inputs: how many different inputs one
 -- run may ask this step about (the first, plus three more if data changed
@@ -6576,6 +6584,7 @@ DECLARE
   v_out jsonb := '[]'::jsonb;
 BEGIN
   PERFORM set_config('statement_timeout', '2000', true);
+  PERFORM allgres_private.start_direct_procedures();
 
   FOR t IN
     SELECT task_id, agent_id
@@ -7146,6 +7155,9 @@ DECLARE
   v_payload jsonb;
   v_result jsonb;
   v_running boolean;
+  -- The body returned {"fallback": true}: src/procedure_exec.rs has undone its
+  -- writes, exactly as for an error.
+  v_fallback boolean := COALESCE(p_ok, false) AND p_result @> '{"fallback": true}';
 BEGIN
   PERFORM set_config('statement_timeout', '2000', true);
 
@@ -7167,12 +7179,15 @@ BEGIN
 
   SELECT name INTO v_pname FROM allgres_private.procedures WHERE procedure_id = c.procedure_id;
 
-  PERFORM allgres_private.mark_capability_outcome(c.task_id,'procedure',v_pname,COALESCE(p_ok,false));
+  PERFORM allgres_private.mark_capability_outcome(c.task_id,'procedure',v_pname,COALESCE(p_ok,false) AND NOT COALESCE(v_fallback,false));
 
   IF COALESCE(p_ok, false) THEN
     v_payload := jsonb_build_object(
       'type', 'procedure_result',
       'content', jsonb_build_object('procedure', v_pname, 'result', COALESCE(p_result, 'null'::jsonb))
+        || CASE WHEN v_fallback THEN jsonb_build_object('note',
+             'The procedure could not do this and nothing it wrote to the database was kept. Do the work another way.')
+           ELSE '{}'::jsonb END
     );
   ELSE
     v_payload := jsonb_build_object(
@@ -7185,7 +7200,11 @@ BEGIN
     SELECT 1 FROM allgres_private.tasks WHERE task_id = c.task_id AND status = 'running'
   ) INTO v_running;
 
-  IF v_running THEN
+  IF v_running AND c.direct THEN
+    v_result := allgres_private.finish_direct_procedure(p_call_id, p_result, CASE
+      WHEN v_fallback THEN COALESCE(NULLIF(p_result->>'reason', ''), 'the procedure gave no reason')
+      WHEN NOT COALESCE(p_ok, false) THEN 'it failed: ' || COALESCE(p_error, 'execution failed') END);
+  ELSIF v_running THEN
     BEGIN
       v_result := allgres_public.fn_submit_result(c.task_id, v_payload);
     EXCEPTION WHEN others THEN
@@ -7967,7 +7986,7 @@ BEGIN
   -- 60s the same way the shared 90s default already does above HTTP_TIMEOUT
   -- (45s, see that constant's own comment).
   FOR r IN
-    SELECT call_id, task_id
+    SELECT call_id, task_id, direct
     FROM allgres_private.procedure_calls
     WHERE status = 'in_flight'
       AND updated_at < now() - make_interval(secs => GREATEST(150, COALESCE(p_timeout_seconds, 90)))
@@ -7978,10 +7997,14 @@ BEGIN
     WHERE call_id = r.call_id;
     IF EXISTS (SELECT 1 FROM allgres_private.tasks WHERE task_id = r.task_id AND status = 'running') THEN
       BEGIN
-        PERFORM allgres_public.fn_submit_result(
-          r.task_id,
-          jsonb_build_object('type', 'error', 'message', 'procedure execution timeout')
-        );
+        IF r.direct THEN
+          PERFORM allgres_private.finish_direct_procedure(r.call_id, NULL, 'it did not finish');
+        ELSE
+          PERFORM allgres_public.fn_submit_result(
+            r.task_id,
+            jsonb_build_object('type', 'error', 'message', 'procedure execution timeout')
+          );
+        END IF;
       EXCEPTION WHEN others THEN
         RAISE WARNING 'fn_watchdog: fn_submit_result failed for task % after procedure timeout: %', r.task_id, SQLERRM;
       END;

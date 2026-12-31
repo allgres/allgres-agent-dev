@@ -584,6 +584,13 @@
    "Different inputs in one run, at most": "Different inputs in one run, at most",
    "Use the agent's model": "Use the agent's model",
    "Save step": "Save step",
+   "Procedure: {0}": "Procedure: {0}",
+   "The agent took over the last run: {0}": "The agent took over the last run: {0}",
+   "Do it with": "Do it with",
+   "The agent": "The agent",
+   "A procedure runs without the agent's model. If it cannot do the work, the agent takes over with the goal.": "A procedure runs without the agent's model. If it cannot do the work, the agent takes over with the goal.",
+   "Procedure arguments (JSON)": "Procedure arguments (JSON)",
+   "Procedure arguments are not valid JSON": "Procedure arguments are not valid JSON",
    "Calls: {0}": "Calls: {0}",
    "Instructions": "Instructions"
   },

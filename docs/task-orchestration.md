@@ -37,19 +37,23 @@ any other task is, through Audit → Sessions/Tasks.
 
 ## Schedules
 
-Roadmap item 6: a schedule (Settings → Schedules) runs an agent against a
+Roadmap item 6: a schedule (Activity → Schedules) runs an agent against a
 goal on a recurring interval — each firing calls `fn_create_session` exactly
 as if an operator had typed the goal in by hand, so a fired run is an
 ordinary session, visible and inspectable the same way any other one is
 (Audit → Sessions). Firing is a plain `next_run_at <= now()` poll
-(`fn_run_schedules`, called from `fn_pump` alongside `fn_watchdog`/
-`fn_dispatch_tasks`) — no `pg_cron` or other external scheduler, and no
+(`fn_run_schedules`, called by the runtime worker on every tick between
+`fn_watchdog` and `fn_dispatch_tasks`) — no `pg_cron` or other external scheduler, and no
 state held in worker memory, so a worker or database restart between ticks
 loses nothing: the next tick just finds the same due row. A schedule that
 missed several intervals (the extension was down, or simply never got a
 tick) fires once to catch up, never in a burst — `next_run_at` is always
 recomputed as `now() + interval_seconds`, never by walking forward in fixed
 steps from where it was.
+
+A schedule can run a procedure in place of its agent, which then only takes
+over what the procedure cannot do: see
+[procedures.md](procedures.md#run-from-a-schedule).
 
 A schedule's own `name`/`goal` plus its `run_count`/`last_run_at`/
 `last_session_id`/`spent_cost_usd` *are* the durable long-term-goal-tracking

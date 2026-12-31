@@ -170,7 +170,9 @@ extension_sql_file!("../sql/decision_rules.sql", name = "decision_rules", requir
 extension_sql_file!("../sql/conversations.sql", name = "conversations", requires = ["decision_rules"]);
 // Model steps inside a procedure (docs/adaptive-execution.md, 4.2 and 4.3).
 extension_sql_file!("../sql/procedure_infer.sql", name = "procedure_infer", requires = ["conversations"]);
-extension_sql_file!("../sql/selftest.sql", requires = ["procedure_infer"]);
+// A schedule that runs a procedure, and a procedure that hands over to its agent (4.4).
+extension_sql_file!("../sql/procedure_schedules.sql", name = "procedure_schedules", requires = ["procedure_infer"]);
+extension_sql_file!("../sql/selftest.sql", requires = ["procedure_schedules"]);
 extension_sql_file!("../sql/grants_and_facade.sql", requires = ["selftest"], finalize);
 
 #[pg_schema]
