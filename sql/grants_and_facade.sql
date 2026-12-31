@@ -379,6 +379,8 @@ GRANT EXECUTE ON FUNCTION allgres_public.fn_complete_mcp_oauth(uuid, int, text) 
 GRANT EXECUTE ON FUNCTION allgres_public.fn_complete_mcp_probe(uuid, int, text) TO worker;
 GRANT EXECUTE ON FUNCTION allgres_public.fn_watchdog(int) TO worker;
 GRANT EXECUTE ON FUNCTION allgres_public.fn_run_schedules() TO worker;
+GRANT EXECUTE ON FUNCTION allgres_public.fn_claim_work_checks(int) TO worker;
+GRANT EXECUTE ON FUNCTION allgres_public.fn_complete_work_check(uuid, uuid, jsonb, text) TO worker;
 GRANT EXECUTE ON FUNCTION allgres_public.fn_run_sandboxed_sql(text) TO sandbox;
 
 -- fn_llm_complete (Phase 3e): the one function a Procedure body itself may
@@ -2489,6 +2491,33 @@ BEGIN
         JOIN allgres_private.agents a USING (agent_id)
         LEFT JOIN allgres_private.procedures p ON p.procedure_id = sc.procedure_id
       ), '[]'::jsonb));
+
+    -- Kinds of work, their verdicts and what their runs look like (sql/work_kinds.sql).
+    WHEN 'work.list' THEN
+      PERFORM allgres_private.require_admin_if_accounts_exist(p_request->>'session_token');
+      RETURN allgres_public.fn_work_list();
+
+    WHEN 'work.get' THEN
+      PERFORM allgres_private.require_admin_if_accounts_exist(p_request->>'session_token');
+      RETURN allgres_public.fn_work_get((p_request->>'kind_id')::uuid);
+
+    WHEN 'work.save' THEN
+      PERFORM allgres_private.require_admin_if_accounts_exist(p_request->>'session_token');
+      RETURN allgres_public.fn_work_save(
+        NULLIF(p_request->>'kind_id', '')::uuid, p_request->>'name', p_request->>'description',
+        NULLIF(p_request->>'schedule_id', '')::uuid, NULLIF(p_request->>'agent_id', '')::uuid,
+        p_request->'answer_format', NULLIF(p_request->>'check_function_id', '')::uuid,
+        (p_request->>'is_active')::boolean);
+
+    WHEN 'work.delete' THEN
+      PERFORM allgres_private.require_admin_if_accounts_exist(p_request->>'session_token');
+      RETURN allgres_public.fn_work_delete((p_request->>'kind_id')::uuid);
+
+    WHEN 'work.judge' THEN
+      PERFORM allgres_private.require_admin_if_accounts_exist(p_request->>'session_token');
+      RETURN allgres_public.fn_work_judge((p_request->>'kind_id')::uuid, (p_request->>'task_id')::uuid,
+        (p_request->>'correct')::boolean, p_request->>'expected',
+        (SELECT user_id FROM allgres_private.session_user(p_request->>'session_token')));
 
     WHEN 'schedules.create' THEN
       PERFORM allgres_private.require_admin_if_accounts_exist(p_request->>'session_token');

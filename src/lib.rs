@@ -172,7 +172,9 @@ extension_sql_file!("../sql/conversations.sql", name = "conversations", requires
 extension_sql_file!("../sql/procedure_infer.sql", name = "procedure_infer", requires = ["conversations"]);
 // A schedule that runs a procedure, and a procedure that hands over to its agent (4.4).
 extension_sql_file!("../sql/procedure_schedules.sql", name = "procedure_schedules", requires = ["procedure_infer"]);
-extension_sql_file!("../sql/selftest.sql", requires = ["procedure_schedules"]);
+// Kinds of work: verdicts on finished runs, and what the runs look like (A1).
+extension_sql_file!("../sql/work_kinds.sql", name = "work_kinds", requires = ["procedure_schedules"]);
+extension_sql_file!("../sql/selftest.sql", requires = ["work_kinds"]);
 extension_sql_file!("../sql/grants_and_facade.sql", requires = ["selftest"], finalize);
 
 #[pg_schema]

@@ -20,7 +20,7 @@ async function login(page, username, password) {
   await page.locator('#liGo').click();
   await expect(page.locator('#whoami')).toContainText(username);
 }
-const HUB = { Chat: ['Chat', 'Chat'], Agents: ['Agents'], Activity: ['Activity', 'Activity'], Schedules: ['Activity', 'Schedules'], 'Models & prices': ['Connections', 'Models & prices'] };
+const HUB = { Chat: ['Chat', 'Chat'], Agents: ['Agents'], Activity: ['Activity', 'Activity'], Schedules: ['Activity', 'Schedules'], 'Kinds of work': ['Kinds of work'], 'Models & prices': ['Connections', 'Models & prices'] };
 async function go(page, label) {
   const [nav, tab] = HUB[label] || [label];
   await page.locator('#nav').getByRole('button', { name: nav, exact: true }).click();
@@ -307,4 +307,61 @@ test('a new chat is not covered by a room that finishes loading late', async ({ 
   await page.waitForTimeout(3000);
   await expect(page.locator('#convInput')).toBeVisible();
   await page.unrouteAll({ behavior: 'wait' });
+});
+
+test('a schedule is registered as a kind of work, judged by a check and by a person, and its steps are read', async ({ page }) => {
+  test.setTimeout(90000);
+  const S = Date.now().toString(36);
+  await login(page, 'ui_admin', 'ui-admin-password');
+  await seed(page);
+  const agent = await makeAgent(page, 'fx_work' + S, 'Answers briefly.');
+  const fn = need(await api(page, { action: 'functions.create', name: 'fx_check_' + S, description: 'check', handler: 'plpgsql',
+    body: "BEGIN RETURN jsonb_build_object('pass', false, 'reason', 'too short: ' || length(p_args->>'answer')); END;" })).function_id;
+  const sched = need(await api(page, { action: 'schedules.create', name: 'fx-work-' + S, agent_id: agent, goal: 'Say how the day went.', interval_seconds: 86400 })).schedule_id;
+  const list = async () => (await api(page, { action: 'work.list' })).kinds.find(k => k.name === 'fx-work-' + S);
+
+  // From the schedule to its kind of work, which takes in the runs it already has.
+  for (let i = 0; i < 4; i++) need(await api(page, { action: 'schedules.run_now', schedule_id: sched }));
+  await expect.poll(async () => (await api(page, { action: 'schedules.list' })).schedules.find(s => s.schedule_id === sched).run_count, { timeout: 20000 }).toBe(5);
+  await go(page, 'Schedules');
+  await page.locator('#view tr', { hasText: 'fx-work-' + S }).getByRole('button', { name: 'Analyze' }).click();
+  await expect(page.locator('#wkEdit')).toBeVisible();
+  await expect.poll(async () => (await list()).open, { timeout: 30000 }).toBe(5);
+  await go(page, 'Activity');
+  await go(page, 'Kinds of work');
+  const row = page.locator('#view tr', { hasText: 'fx-work-' + S });
+  await expect(row).toContainText('Part code, part model');
+  await row.getByRole('button', { name: 'Open' }).click();
+  await expect(page.locator('#wkShape')).toContainText('Give the answer');
+
+  // A person's word, and changing it.
+  const first = page.locator('[data-task]').first();
+  await first.getByRole('button', { name: 'Right', exact: true }).click();
+  await expect(first.locator('.status')).toHaveText('right');
+  expect((await list()).passed).toBe(1);
+  await first.getByRole('button', { name: 'Wrong', exact: true }).click();
+  await page.locator('#wkExpected').fill('It went well.');
+  await page.locator('#wkWrongGo').click();
+  await expect(first.locator('.status')).toHaveText('wrong');
+  await expect(first).toContainText('Right answer: It went well.');
+  expect((await list()).failed).toBe(1);
+
+  // A check function judges only what finishes from now on.
+  await page.locator('#wkEdit').click();
+  await page.locator('#wkCheck').selectOption(fn);
+  await page.locator('#wkSave').click();
+  await expect(page.locator('#modal')).toBeHidden();
+  need(await api(page, { action: 'schedules.run_now', schedule_id: sched }));
+  await expect.poll(async () => (await list()).failed, { timeout: 30000 }).toBe(2);
+  expect((await list()).open).toBe(4);
+  await go(page, 'Activity');
+  await go(page, 'Kinds of work');
+  await row.getByRole('button', { name: 'Open' }).click();
+  await expect(page.locator('[data-task]').first()).toContainText('Check: too short');
+
+  // What the agent answered is shown as it is, even when it is a word the page would translate.
+  await page.evaluate(async () => { PREFS.lang = 'ko'; await setUiLang('ko', false); document.querySelector('.wkAnswer').parentElement.insertAdjacentHTML('beforeend', '<div class="wkProbe"><b translate="no">none</b><i>none</i></div>'); });
+  await expect(page.locator('.wkProbe i')).toHaveText('없음');
+  await expect(page.locator('.wkProbe b')).toHaveText('none');
+  await expect(page.locator('.wkAnswer').first()).toHaveAttribute('translate', 'no');
 });

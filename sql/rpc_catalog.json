@@ -1784,6 +1784,66 @@
     ]
   },
   {
+    "action": "work.list",
+    "guards": [
+      "require_admin_if_accounts_exist"
+    ],
+    "params": [
+      "session_token"
+    ]
+  },
+  {
+    "action": "work.get",
+    "guards": [
+      "require_admin_if_accounts_exist"
+    ],
+    "params": [
+      "kind_id",
+      "session_token"
+    ]
+  },
+  {
+    "action": "work.save",
+    "guards": [
+      "require_admin_if_accounts_exist"
+    ],
+    "params": [
+      "agent_id",
+      "answer_format",
+      "check_function_id",
+      "description",
+      "is_active",
+      "kind_id",
+      "name",
+      "schedule_id",
+      "session_token"
+    ]
+  },
+  {
+    "action": "work.delete",
+    "guards": [
+      "require_admin_if_accounts_exist"
+    ],
+    "params": [
+      "kind_id",
+      "session_token"
+    ]
+  },
+  {
+    "action": "work.judge",
+    "guards": [
+      "require_admin_if_accounts_exist",
+      "session_user"
+    ],
+    "params": [
+      "correct",
+      "expected",
+      "kind_id",
+      "session_token",
+      "task_id"
+    ]
+  },
+  {
     "action": "schedules.create",
     "guards": [
       "require_admin_if_accounts_exist"

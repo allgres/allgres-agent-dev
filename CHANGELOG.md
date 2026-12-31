@@ -4,6 +4,7 @@ All notable changes will be documented here.
 
 ## Unreleased
 
+- **Kinds of work** (docs/work-kinds.md): register a schedule, or an agent that does one thing, and see whether its results are right, what a right one costs, and which of its steps could be code. Results are judged by an answer format, a read-only check function and a person. How the work runs does not change. New actions `work.list`, `work.get`, `work.save`, `work.delete`, `work.judge`.
 - **Schedules now fire by themselves.** The runtime worker never called `fn_run_schedules`, so a schedule only ran through **Run now**. After this update every enabled schedule that is due runs once at once and then at its interval: switch off the ones you do not want before updating.
 - **A schedule can run a procedure** in place of its agent (docs/procedures.md, "Run from a schedule"): **Do it with** in the schedule's form, `procedure_id`/`procedure_args` in `schedules.create` and `schedules.update`. No agent turn is spent. When the procedure returns `{"fallback": true, "reason": ...}`, fails or never finishes, its writes are undone and the agent takes the same task over, with the reason and the model steps' answers.
 - A procedure that returns `{"fallback": true}` to an agent has its writes undone too.

@@ -5309,7 +5309,7 @@ BEGIN
     'connections.create', 'connections.update', 'connections.delete', 'connections.test', 'rooms.list', 'rooms.get', 'rooms.create', 'rooms.set', 'rooms.member_add', 'rooms.member_remove', 'rooms.roles', 'rooms.role_save', 'rooms.post', 'rooms.make_task', 'rooms.cancel_task', 'rooms.proposal_decide', 'chat.new', 'models.targets', 'models.apply', 'models.clear_overrides', 'models.default_clear', 'me.prefs_get', 'me.prefs_set', 'models.registry', 'models.registry_add', 'models.registry_set', 'models.registry_remove', 'agents.set_allowed_models', 'agents.clone', 'providers.draft_probe_start', 'providers.test_model', 'providers.test_status', 'proposals.grant', 'delegation.overview', 'delegation.set', 'delegation.off_all', 'delegation.switch', 'delegation.rules', 'delegation.rule_save', 'delegation.rule_set_enabled', 'delegation.rule_delete', 'delegation.rule_move', 'delegation.rule_backtest', 'abilities.declare_point', 'abilities.undeclare_point', 'abilities.declared_points', 'delegation.eval_record', 'delegation.checkpoint_switch', 'teams.list', 'teams.secondary_set', 'teams.intake_set', 'teams.handoff', 'teams.handoff_assign', 'teams.handoffs', 'memory_scopes.list', 'memory_scopes.add', 'memory_scopes.delete', 'memory_scopes.access_set', 'inbound.receive', 'inbound.sources', 'inbound.source_create', 'inbound.source_rotate', 'inbound.source_set', 'inbound.source_delete', 'inbound.events', 'inbound.event_start', 'decision_models.list', 'decision_models.connect', 'model_prices.unpriced', 'model_prices.apply_reported', 'mcp.servers', 'mcp.oauth_start', 'mcp.oauth_forget', 'oauth.callback', 'mcp.connect', 'mcp.discover', 'mcp.tools', 'mcp.tool_risk', 'mcp.tool_register', 'procedures.list', 'procedures.get',
     'procedures.create', 'procedures.update', 'procedures.rollback', 'functions.list', 'functions.rollback', 'capabilities.list', 'capabilities.reindex', 'capabilities.evaluate', 'capabilities.transition', 'capabilities.rollback',
     'functions.create', 'functions.update', 'functions.bind', 'schedules.list', 'schedules.create',
-    'schedules.update', 'schedules.delete', 'schedules.run_now', 'providers.oauth_start', 'providers.oauth_device_start',
+    'schedules.update', 'schedules.delete', 'schedules.run_now', 'work.list', 'work.get', 'work.save', 'work.delete', 'work.judge', 'providers.oauth_start', 'providers.oauth_device_start',
     'providers.oauth_device_status', 'providers.oauth_callback', 'providers.probe_start', 'providers.probe_status',
     'events', 'approvals.list',
     'approvals.decide', 'function_experiments.list', 'model_prices.list', 'model_prices.set', 'model_prices.delete', 'sql.execute', 'selftest',
@@ -5341,7 +5341,7 @@ BEGIN
     'connections.create', 'connections.update', 'connections.delete', 'connections.test', 'rooms.list', 'rooms.get', 'rooms.create', 'rooms.set', 'rooms.member_add', 'rooms.member_remove', 'rooms.roles', 'rooms.role_save', 'rooms.post', 'rooms.make_task', 'rooms.cancel_task', 'rooms.proposal_decide', 'chat.new', 'models.targets', 'models.apply', 'models.clear_overrides', 'models.default_clear', 'me.prefs_get', 'me.prefs_set', 'models.registry', 'models.registry_add', 'models.registry_set', 'models.registry_remove', 'agents.set_allowed_models', 'agents.clone', 'providers.draft_probe_start', 'providers.test_model', 'providers.test_status', 'proposals.grant', 'delegation.overview', 'delegation.set', 'delegation.off_all', 'delegation.switch', 'delegation.rules', 'delegation.rule_save', 'delegation.rule_set_enabled', 'delegation.rule_delete', 'delegation.rule_move', 'delegation.rule_backtest', 'abilities.declare_point', 'abilities.undeclare_point', 'abilities.declared_points', 'delegation.eval_record', 'delegation.checkpoint_switch', 'teams.list', 'teams.secondary_set', 'teams.intake_set', 'teams.handoff', 'teams.handoff_assign', 'teams.handoffs', 'memory_scopes.list', 'memory_scopes.add', 'memory_scopes.delete', 'memory_scopes.access_set', 'inbound.receive', 'inbound.sources', 'inbound.source_create', 'inbound.source_rotate', 'inbound.source_set', 'inbound.source_delete', 'inbound.events', 'inbound.event_start', 'decision_models.list', 'decision_models.connect', 'model_prices.unpriced', 'model_prices.apply_reported', 'mcp.servers', 'mcp.oauth_start', 'mcp.oauth_forget', 'oauth.callback', 'mcp.connect', 'mcp.discover', 'mcp.tools', 'mcp.tool_risk', 'mcp.tool_register', 'procedures.list', 'procedures.get',
     'procedures.create', 'procedures.update', 'procedures.rollback', 'functions.list', 'functions.rollback', 'capabilities.list', 'capabilities.reindex', 'capabilities.evaluate', 'capabilities.transition', 'capabilities.rollback',
     'functions.create', 'functions.update', 'functions.bind', 'schedules.list', 'schedules.create',
-    'schedules.update', 'schedules.delete', 'schedules.run_now', 'providers.oauth_start', 'providers.oauth_device_start',
+    'schedules.update', 'schedules.delete', 'schedules.run_now', 'work.list', 'work.get', 'work.save', 'work.delete', 'work.judge', 'providers.oauth_start', 'providers.oauth_device_start',
     'providers.oauth_device_status', 'providers.oauth_callback', 'providers.probe_start', 'providers.probe_status',
     'events', 'approvals.list',
     'approvals.decide', 'function_experiments.list', 'model_prices.list', 'model_prices.set', 'model_prices.delete', 'sql.execute', 'selftest',
@@ -5389,6 +5389,7 @@ v := v || allgres_private.delegation_prompt_selftest_cases();
   v := v || allgres_private.agent_models_selftest_cases();
   v := v || allgres_private.procedure_infer_selftest_cases();
   v := v || allgres_private.procedure_schedule_selftest_cases();
+  v := v || allgres_private.work_selftest_cases();
   v := v || allgres_private.agent_clone_selftest_cases();
   v := v || allgres_private.user_prefs_selftest_cases();
   v := v || allgres_private.provider_test_selftest_cases();
@@ -9065,6 +9066,113 @@ BEGIN
   DELETE FROM procedures WHERE procedure_id = p;
   ok := ok AND (SELECT procedure_id IS NULL FROM schedules WHERE schedule_id = sc);
   v := v || jsonb_build_array(jsonb_build_object('name', 'a_schedule_without_a_usable_procedure_runs_its_agent', 'ok', ok));
+  RETURN v;
+END;
+$fn$;
+
+-- Kinds of work (sql/work_kinds.sql).
+CREATE OR REPLACE FUNCTION allgres_private.work_selftest_cases()
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = allgres_private, allgres_public, pg_temp AS $fn$
+DECLARE
+  v jsonb := '[]'::jsonb; ok boolean; r jsonb; a uuid; b uuid; sc uuid; k uuid; k2 uuid; f uuid; t uuid; s uuid; i int; u uuid; v_err text;
+BEGIN
+  a := (fn_create_agent('zz20_a')->>'agent_id')::uuid;
+  b := (fn_create_agent('zz20_b')->>'agent_id')::uuid;
+  f := (fn_create_function('zz20_check', 'checks', 'plpgsql', '{}'::jsonb, 'BEGIN RETURN ''{"pass":true}''; END;')->>'function_id')::uuid;
+  UPDATE functions SET build_status = 'built' WHERE function_id = f;
+  sc := (fn_create_schedule('zz20_daily', a, 'Daily sales', 3600)->>'schedule_id')::uuid;
+
+  -- V1: the same query, then a text about it. One run misspoke before it got the query right.
+  FOR i IN 1..10 LOOP
+    r := fn_run_schedule_now(sc); t := (r->>'task_id')::uuid;
+    IF i = 1 THEN
+      PERFORM append_log(t, 1, 'assistant', to_jsonb('{"action":"execute_sql","sql":"SELECT nope"}'::text));
+      PERFORM append_log(t, 1, 'error', '{"message":"no such column"}');
+    END IF;
+    PERFORM append_log(t, 2, 'assistant', to_jsonb(format('{"action":"execute_sql","sql":"SELECT sum(x) FROM s WHERE d = ''2026-01-%s''"}', i)));
+    PERFORM append_log(t, 3, 'function', jsonb_build_object('rows', jsonb_build_array(jsonb_build_object('sum', 1000 + i))));
+    PERFORM append_log(t, 4, 'assistant', to_jsonb(format('{"action":"final_answer","answer":"Sales were %s, a quiet day number %s"}', 1000 + i, i)));
+    UPDATE tasks SET status = 'completed', output = jsonb_build_object('answer', 'day ' || i) WHERE task_id = t;
+  END LOOP;
+  ok := (SELECT count(*) FROM work_results w JOIN tasks USING (task_id) WHERE agent_id = a) = 0;
+  k := (fn_work_save(NULL, 'zz20 daily', '', sc, NULL, NULL, f)->>'kind_id')::uuid;
+  ok := ok AND (SELECT count(*) = 10 AND bool_and(work_verdict(w) = 'unjudged') FROM work_results w WHERE kind_id = k);
+  v := v || jsonb_build_array(jsonb_build_object('name', 'a_new_kind_of_work_takes_in_its_finished_runs_unjudged', 'ok', ok));
+  r := work_shape(k);
+  ok := r->>'class' = 'mixed' AND r->>'same' = '10' AND r->'steps'->0->>'why' = 'same_query' AND r->'steps'->0->>'guess' = 'code'
+    AND r->'steps'->1->>'why' = 'writing' AND r->>'model_steps' = '1' AND jsonb_array_length(r->'steps') = 2;
+  v := v || jsonb_build_array(jsonb_build_object('name', 'the_steps_that_are_always_the_same_are_seen_as_code', 'ok', ok, 'shape', r));
+
+  -- A new run is judged: the check is queued for the worker, and its word counts.
+  t := (fn_run_schedule_now(sc)->>'task_id')::uuid;
+  UPDATE tasks SET status = 'completed', output = '{"answer":"1011"}' WHERE task_id = t;
+  ok := (SELECT work_verdict(w) FROM work_results w WHERE task_id = t) = 'checking';
+  r := fn_claim_work_checks(4);
+  ok := ok AND jsonb_array_length(r->'checks') = 1 AND r->'checks'->0->'args'->>'answer' = '1011' AND r->'checks'->0->'args'->>'goal' = 'Daily sales';
+  PERFORM fn_complete_work_check(k, t, '{"pass":false,"reason":"the sum is 1012"}', NULL);
+  ok := ok AND (SELECT work_verdict(w) = 'fail' AND check_reason = 'the sum is 1012' FROM work_results w WHERE task_id = t);
+  v := v || jsonb_build_array(jsonb_build_object('name', 'a_check_function_judges_new_runs', 'ok', ok));
+  -- A check that breaks says nothing about the work.
+  UPDATE work_results SET check_status = 'in_flight' WHERE task_id = t;
+  PERFORM fn_complete_work_check(k, t, NULL, 'division by zero');
+  ok := (SELECT work_verdict(w) FROM work_results w WHERE task_id = t) = 'unknown';
+  UPDATE work_results SET check_status = 'in_flight' WHERE task_id = t;
+  PERFORM fn_complete_work_check(k, t, '{"pass":"yes"}', NULL);
+  ok := ok AND (SELECT work_verdict(w) FROM work_results w WHERE task_id = t) = 'unknown'
+    AND (work_kind_json(k)->>'passed')::int = 0 AND (work_kind_json(k)->>'failed')::int = 0;
+  v := v || jsonb_build_array(jsonb_build_object('name', 'a_check_that_cannot_tell_is_neither_right_nor_wrong', 'ok', ok));
+
+  -- A person's word stands above the checks and is kept as a decision.
+  SELECT user_id INTO u FROM users LIMIT 1;
+  PERFORM fn_work_judge(k, t, false, '1012', u);
+  PERFORM fn_work_judge(k, t, true, NULL, u);
+  ok := (SELECT work_verdict(w) = 'pass' AND expected = '1011' FROM work_results w WHERE task_id = t)
+    AND (SELECT array_agg(answer ORDER BY created_at) = ARRAY['wrong', 'right'] FROM decision_records WHERE point_key = 'work_result' AND source_id = t);
+  v := v || jsonb_build_array(jsonb_build_object('name', 'a_persons_verdict_wins_and_is_recorded', 'ok', ok));
+
+  -- A failed run is wrong; the format is applied to old runs as well.
+  t := (fn_run_schedule_now(sc)->>'task_id')::uuid;
+  UPDATE tasks SET status = 'failed', error = 'x' WHERE task_id = t;
+  ok := (SELECT work_verdict(w) FROM work_results w WHERE task_id = t) = 'fail';
+  PERFORM fn_work_save(k, 'zz20 daily', '', NULL, NULL, '{"type":"text","one_of":["day 1"]}', f);
+  ok := ok AND (SELECT count(*) FROM work_results w WHERE kind_id = k AND work_verdict(w) = 'fail') = 10;
+  BEGIN PERFORM fn_work_save(k, 'zz20 daily', '', NULL, NULL, '{"type":"poem"}', f); ok := false; EXCEPTION WHEN raise_exception THEN NULL; END;
+  v := v || jsonb_build_array(jsonb_build_object('name', 'a_failed_run_and_a_wrong_format_are_wrong', 'ok', ok));
+  BEGIN PERFORM fn_work_save(NULL, 'zz20 again', '', sc); ok := false; EXCEPTION WHEN raise_exception THEN GET STACKED DIAGNOSTICS v_err = MESSAGE_TEXT; ok := v_err LIKE '%registered already%'; END;
+  BEGIN PERFORM fn_work_save(NULL, 'zz20 none'); ok := false; EXCEPTION WHEN raise_exception THEN NULL; END;
+  BEGIN PERFORM fn_work_save(NULL, 'zz20 general', '', NULL, (SELECT agent_id FROM agents WHERE name = 'general')); ok := false; EXCEPTION WHEN raise_exception THEN NULL; END;
+  v := v || jsonb_build_array(jsonb_build_object('name', 'a_kind_of_work_is_one_schedule_or_one_dedicated_agent', 'ok', ok));
+
+  -- V2: one judgement per run. A chat with the agent is not its work.
+  k2 := (fn_work_save(NULL, 'zz20 triage', '', NULL, b)->>'kind_id')::uuid;
+  FOR i IN 1..10 LOOP
+    r := fn_create_session(b, 'Is this a bug or a wish? Case ' || i); t := (r->>'task_id')::uuid; s := (r->>'session_id')::uuid;
+    PERFORM append_log(t, 1, 'assistant', to_jsonb(format('{"action":"final_answer","answer":"%s"}', CASE WHEN i % 2 = 0 THEN 'bug' ELSE 'wish' END)));
+    IF i = 10 THEN INSERT INTO conversations (user_id, kind, agent_id, session_id) SELECT u, 'direct', b, s WHERE u IS NOT NULL; END IF;
+    UPDATE tasks SET status = 'completed', output = '{"answer":"bug"}' WHERE task_id = t;
+  END LOOP;
+  r := work_shape(k2);
+  ok := r->>'class' = 'mixed' AND r->'steps'->0->>'why' = 'choice'
+    AND (r->>'runs')::int = CASE WHEN u IS NULL THEN 10 ELSE 9 END;
+  v := v || jsonb_build_array(jsonb_build_object('name', 'a_choice_is_a_model_step_and_a_chat_is_not_work', 'ok', ok, 'shape', r));
+
+  -- V5: another order every time. The task's own end is not disturbed when judging it breaks.
+  FOR i IN 1..10 LOOP
+    t := (fn_create_session(b, 'Look into it ' || i)->>'task_id')::uuid;
+    PERFORM append_log(t, 1, 'assistant', to_jsonb(format('{"action":"%s","agent_name":"x","sql":"select 1"}', CASE WHEN i % 2 = 0 THEN 'delegate' ELSE 'execute_sql' END)));
+    PERFORM append_log(t, 2, 'assistant', to_jsonb('{"action":"final_answer","answer":"done"}'::text));
+    UPDATE tasks SET status = 'completed', output = '{"answer":"done"}' WHERE task_id = t;
+  END LOOP;
+  r := work_shape(k2);
+  ok := r->>'class' = 'varies' AND (r->>'orders')::int = 3 AND NOT r ? 'steps';
+  v := v || jsonb_build_array(jsonb_build_object('name', 'work_whose_steps_differ_is_left_to_the_agent', 'ok', ok, 'shape', r));
+
+  r := fn_work_list();
+  ok := r->'kinds' @> jsonb_build_array(jsonb_build_object('name', 'zz20 triage')) AND jsonb_array_length(fn_work_get(k)->'results') = 12;
+  DELETE FROM schedules WHERE schedule_id = sc;
+  PERFORM fn_work_delete(k2);
+  ok := ok AND NOT EXISTS (SELECT 1 FROM work_kinds WHERE kind_id IN (k, k2)) AND NOT EXISTS (SELECT 1 FROM work_results WHERE kind_id IN (k, k2));
+  v := v || jsonb_build_array(jsonb_build_object('name', 'a_kind_of_work_goes_with_its_schedule', 'ok', ok));
   RETURN v;
 END;
 $fn$;
