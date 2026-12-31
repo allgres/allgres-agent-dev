@@ -258,7 +258,7 @@ CREATE FUNCTION allgres_private.settle_infer(p_wait uuid, p_answer jsonb, p_erro
 RETURNS void LANGUAGE plpgsql SET search_path = allgres_private, pg_temp AS $fn$
 DECLARE v_call uuid;
 BEGIN
-  IF p_error IS NULL THEN PERFORM record_step_case(p_wait, p_answer); END IF;
+  IF p_error IS NULL AND (SELECT kind FROM procedure_waits WHERE wait_id = p_wait) = 'infer' THEN PERFORM record_step_case(p_wait, p_answer); END IF;
   UPDATE procedure_waits SET check_status = NULL, status = CASE WHEN p_error IS NULL THEN 'answered' ELSE 'failed' END,
     answer = p_answer, error = left(p_error, 2000), updated_at = now()
   WHERE wait_id = p_wait AND status = 'waiting'
@@ -430,7 +430,7 @@ BEGIN
 END;
 $fn$;
 
--- The worker calls this when a run stopped at fn_infer. p_request comes out of
+-- The worker calls this when a run stopped at fn_infer or fn_call. p_request comes out of
 -- an exception the body's own code could have forged, so it is only ever a step
 -- name and an input, both checked here as fn_infer itself checks them.
 CREATE FUNCTION allgres_public.fn_suspend_procedure_call(p_call_id uuid, p_request jsonb)
@@ -446,13 +446,14 @@ BEGIN
   IF c.status <> 'in_flight' THEN
     RETURN jsonb_build_object('action', 'stale', 'status', c.status);
   END IF;
+  IF p_request ? 'function' THEN RETURN suspend_fn_call(c, p_request); END IF;
   SELECT * INTO s FROM procedure_steps WHERE procedure_id = c.procedure_id AND step = p_request->>'step';
   IF NOT FOUND THEN
     v_error := format('this procedure has no step "%s"', p_request->>'step');
   ELSIF length(v_input::text) > 200000 THEN
     v_error := format('the input of step "%s" is too long (at most 200000 characters)', s.step);
   ELSIF (SELECT count(*) FROM procedure_waits WHERE call_id = p_call_id) >= 100 THEN
-    v_error := 'one run may ask models at most 100 times';
+    v_error := 'one run may ask models and call functions at most 100 times';
   ELSIF (SELECT count(*) FROM procedure_waits WHERE call_id = p_call_id AND step = s.step) >= s.max_inputs THEN
     v_error := format('step "%s" was asked about more than %s different inputs in one run: raise its limit if it is meant to run in a loop, otherwise keep values that change on every run (such as the current time) out of its input', s.step, s.max_inputs);
   ELSE
@@ -477,17 +478,21 @@ RETURNS int LANGUAGE plpgsql SET search_path = allgres_private, pg_temp AS $fn$
 DECLARE r record; n int;
 BEGIN
   UPDATE procedure_calls c SET status = 'lost', updated_at = now()
-  FROM tasks t WHERE c.status = 'waiting' AND t.task_id = c.task_id AND t.status <> 'running';
+  -- waiting_human: a person is asked about a function its body called.
+  FROM tasks t WHERE c.status = 'waiting' AND t.task_id = c.task_id AND t.status NOT IN ('running', 'waiting_human');
   GET DIAGNOSTICS n = ROW_COUNT;
   FOR r IN
-    SELECT w.wait_id FROM procedure_calls c JOIN procedure_waits w ON w.call_id = c.call_id AND w.status = 'waiting'
-    WHERE c.status = 'waiting' AND w.check_status IS NULL
+    SELECT w.wait_id, w.kind, (SELECT o.call_id FROM outbound_calls o WHERE o.procedure_wait_id = w.wait_id ORDER BY o.created_at DESC LIMIT 1) AS sent
+    FROM procedure_calls c JOIN procedure_waits w ON w.call_id = c.call_id AND w.status = 'waiting' JOIN tasks t ON t.task_id = c.task_id
+    WHERE c.status = 'waiting' AND w.check_status IS NULL AND t.status = 'running'
       AND w.updated_at < now() - make_interval(secs => GREATEST(15, COALESCE(p_timeout_seconds, 90)))
       AND NOT EXISTS (SELECT 1 FROM outbound_calls o
         WHERE o.procedure_wait_id = w.wait_id AND o.status IN ('queued', 'in_flight'))
     FOR UPDATE OF c SKIP LOCKED
   LOOP
-    PERFORM retry_infer(r.wait_id, 'no answer arrived');
+    IF r.kind = 'infer' THEN PERFORM retry_infer(r.wait_id, 'no answer arrived');
+    ELSIF r.sent IS NULL THEN PERFORM queue_fn_call(r.wait_id);
+    ELSE PERFORM lose_fn_call(r.sent, 'worker_result_unknown'); END IF;
     n := n + 1;
   END LOOP;
   RETURN n;

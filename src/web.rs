@@ -940,8 +940,29 @@ fn handle_web_connection(mut s: TcpStream, cfg: &WebConfig) {
             "tools/call" => {
                 let name = req.pointer("/params/name").and_then(Value::as_str).unwrap_or("");
                 let args = req.pointer("/params/arguments").cloned().unwrap_or_else(|| json!({}));
+                // For tests of what really arrived: get_status {"count_of": "x"}
+                // says how many calls so far had an argument "id" of "x", and
+                // "mock": "fail" / "slow" does the call but answers with a server
+                // error, or after 6 seconds.
+                static ARRIVED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+                let mut text = format!("mock {name} ran with {args}");
+                if let Ok(mut arrived) = ARRIVED.lock() {
+                    if let Some(of) = args.get("count_of").and_then(Value::as_str) {
+                        text = json!({"count": arrived.iter().filter(|x| *x == of).count()}).to_string();
+                    } else if let Some(x) = args.get("id").and_then(Value::as_str) {
+                        arrived.push(x.to_string());
+                    }
+                }
+                match args.get("mock").and_then(Value::as_str) {
+                    Some("fail") => {
+                        respond_json(&mut s, "500 Internal Server Error", "{\"error\":\"lost\"}");
+                        return;
+                    }
+                    Some("slow") => std::thread::sleep(Duration::from_secs(6)),
+                    _ => {}
+                }
                 json!({"jsonrpc": "2.0", "id": id, "result": {
-                    "content": [{"type": "text", "text": format!("mock {name} ran with {args}")}]}})
+                    "content": [{"type": "text", "text": text}]}})
             }
             _ => json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "Method not found"}}),
         };

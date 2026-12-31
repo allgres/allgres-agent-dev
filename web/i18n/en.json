@@ -617,7 +617,7 @@
    "The same arguments every time.": "The same arguments every time.",
    "Its arguments come from the goal or an earlier result.": "Its arguments come from the goal or an earlier result.",
    "Its arguments are chosen anew each time.": "Its arguments are chosen anew each time.",
-   "It calls something outside the database, which a procedure cannot do yet.": "It calls something outside the database, which a procedure cannot do yet.",
+   "It asks an address of its own choosing outside the database, which a procedure cannot do.": "It asks an address of its own choosing outside the database, which a procedure cannot do.",
    "Everything in the answer was in an earlier result.": "Everything in the answer was in an earlier result.",
    "It picks one of a few answers. A rule may do; if not, a model.": "It picks one of a few answers. A rule may do; if not, a model.",
    "It is written anew each time.": "It is written anew each time.",

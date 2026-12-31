@@ -142,12 +142,13 @@ DECLARE f functions%ROWTYPE; v_method text;
 BEGIN
   IF p_action IN ('final_answer', 'execute_sql', 'search_agents', 'search_capabilities', 'recall') THEN RETURN NULL; END IF;
   IF p_action = 'run_procedure' THEN
-    RETURN (SELECT format('the procedure "%s" may write', name) FROM procedures WHERE name = p_target AND NOT read_only);
+    RETURN (SELECT format('the procedure "%s" may write', name) FROM procedures WHERE name = p_target AND (NOT read_only
+      OR EXISTS (SELECT 1 FROM procedure_function_bindings b JOIN functions x USING (function_id) WHERE b.procedure_id = procedures.procedure_id AND x.handler = 'mcp_call' AND function_writes(x.function_id))));
   ELSIF p_action <> 'call_function' THEN
     RETURN format('"%s" is more than reading', p_action);
   END IF;
   SELECT * INTO f FROM functions WHERE lower(name) = lower(p_target) ORDER BY is_active DESC LIMIT 1;
-  IF f.requires_approval OR f.handler = 'mcp_call' AND NOT EXISTS (SELECT 1 FROM mcp_tools WHERE registered_function_id = f.function_id AND risk = 'read' AND status = 'registered') THEN
+  IF f.requires_approval OR f.handler = 'mcp_call' AND function_writes(f.function_id) THEN
     RETURN format('the function "%s" may write', p_target);
   END IF;
   v_method := upper(COALESCE(NULLIF(btrim(p_args->>'method'), ''), 'GET'));

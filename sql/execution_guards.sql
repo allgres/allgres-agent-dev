@@ -44,6 +44,7 @@ BEGIN
   UPDATE allgres_private.tasks SET status = 'waiting_human', updated_at = now()
   WHERE task_id = c.task_id AND status = 'running';
   IF FOUND THEN
+    IF c.procedure_wait_id IS NOT NULL THEN PERFORM allgres_private.end_unknown_write(c.procedure_wait_id); END IF;
     INSERT INTO allgres_private.human_approvals(task_id, status, payload, expires_at)
     VALUES (c.task_id, 'pending', jsonb_build_object(
       'reason', format(
@@ -204,6 +205,7 @@ DECLARE
   v_snapshot jsonb;
   v_requires boolean;
   v_point text;
+  w allgres_private.procedure_waits%ROWTYPE; -- set when a procedure's body called the function (fn_call)
   v_approval allgres_private.human_approvals%ROWTYPE;
   v_local_scope jsonb;
   v_local_rules jsonb;
@@ -241,7 +243,8 @@ BEGIN
     SELECT * INTO f FROM allgres_private.functions
     WHERE function_id = COALESCE((q->>'function_id')::uuid, (q->>'procedure_function_id')::uuid);
     v_resource := COALESCE(f.name, q->>'function');
-    IF NOT allgres_private.agent_has_permission(t.agent_id, 'function', v_resource) THEN
+    SELECT * INTO w FROM allgres_private.procedure_waits WHERE wait_id = (q->>'procedure_wait_id')::uuid;
+    IF w.wait_id IS NOT NULL OR NOT allgres_private.agent_has_permission(t.agent_id, 'function', v_resource) THEN
       SELECT p.* INTO pr FROM allgres_private.procedures p
       JOIN allgres_private.procedure_function_bindings b USING (procedure_id)
       WHERE b.function_id = f.function_id AND p.is_active
@@ -293,7 +296,7 @@ BEGIN
         WHERE r.resource IN ('*', d->>'name'))));
   -- A tool registered from an MCP server as write or physical needs a person
   -- every time, whatever this agent's own rules say.
-  IF COALESCE(f.requires_approval, false) THEN v_requires := true; END IF;
+  IF COALESCE(f.requires_approval, false) OR COALESCE(w.changed, false) THEN v_requires := true; END IF;
   -- A function or procedure that declared a decision point of its own always asks a person first.
   SELECT d.point_key INTO v_point FROM allgres_private.declared_decision_points d
   WHERE (d.kind = 'function' AND d.ref_id = f.function_id) OR (d.kind = 'procedure' AND d.ref_id = pr.procedure_id)
@@ -346,7 +349,8 @@ BEGIN
     END IF;
     INSERT INTO allgres_private.human_approvals(task_id, status, payload, expires_at)
     VALUES (t.task_id, 'pending', jsonb_build_object(
-      'reason', 'Execution requires approval', 'queue', p_queue, 'call_id', p_call_id,
+      'reason', CASE WHEN w.changed THEN format('"%s" was already sent once in this run. The run was repeated and would now send something else. Approve to send this one as well, reject to stop.', v_resource)
+        ELSE 'Execution requires approval' END, 'queue', p_queue, 'call_id', p_call_id,
       'action', v_action, 'resource', v_resource, 'snapshot', v_snapshot)
         || CASE WHEN v_point IS NOT NULL THEN jsonb_build_object('decision_point', v_point) ELSE '{}'::jsonb END,
       clock_timestamp() + interval '24 hours');

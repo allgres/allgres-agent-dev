@@ -150,11 +150,11 @@ hand would. There is no second queue round trip for a Function called
 this way: the queue and `SET ROLE` only exist to get *into* the
 role-scoped session in the first place, not for every statement run once
 inside it. This also means the body can only call something synchronous
-directly as a nested statement — another plpgsql Function, ordinary SQL,
-or a model step with `allgres_private.fn_infer` (below) — never an `http_get`/
-`http_request`/`mcp_call` Function, which requires an outbound HTTP round
-trip a single blocking procedure call cannot wait on; that capability
-remains future work. The result comes back once, as a `procedure_result`
+directly as a nested statement: another plpgsql Function or ordinary SQL. For
+what takes a trip over the network it stops and is run again: a model step with
+`allgres_private.fn_infer`, or an `http_get`/`mcp_call` Function with
+`allgres_private.fn_call` (both below). The built-in `http_request`, whose
+address the caller picks, stays an agent's. The result comes back once, as a `procedure_result`
 (its own `execution_logs` role, distinct from a Function's
 `function_result`) — confirmed live: a procedure whose body called a
 Function and branched on its result returned the correctly-branched
@@ -279,6 +279,47 @@ is, or decided by the value of one field. Then code can do the step.
 
 30 right out of 30 means a model is right at least 9 times in 10 (95%
 confidence); 5 out of 5 only says at least 55%.
+
+### Outside functions: `fn_call`
+
+A body calls an `http_get` or `mcp_call` Function **bound to the procedure**
+(`functions.bind`) by its name:
+
+```sql
+DECLARE v_level jsonb;
+BEGIN
+  v_level := allgres_private.fn_call('read_level', '{"line": 3}');
+  IF (v_level->>'level')::int > 80 THEN
+    PERFORM allgres_private.fn_call('open_valve', '{"line": 3}');
+  END IF;
+  p_result := jsonb_build_object('answer', 'line 3 is at ' || (v_level->>'level'));
+END
+```
+
+It waits as `fn_infer` does: the body stops, the call is made in the background,
+and the body runs again from the top with the answer stored. It returns what the
+tool returned (`structuredContent`, or its one text, as JSON when it is JSON), or
+`{"status", "body"}` for an `http_get` Function, which takes no arguments.
+
+A database write is undone when the body stops; what happened outside is not. So
+a Function that **may write** is held to more. That is every `mcp_call` Function
+except one whose tool a person confirmed as risk `read`:
+
+| | |
+|---|---|
+| Sent once | The answer is stored under the call's name in the run, and later passes of the body use it. |
+| Something else under the same name | The body ran again and would now send other arguments than it already sent: a person is asked first. Work arguments out from `p_args` and the data, not from the current time or a random number. |
+| Twice on purpose | Give each call a name: `fn_call('open_valve', '{"line": 3}', p_name => 'second')`. |
+| Approval | As when the agent calls it: a write or physical tool asks each time. The run waits meanwhile and other work goes on. |
+| Outcome unknown (no answer, a server error, an unreadable answer, a killed worker) | Never sent again by itself. The run ends, a person is asked to look, and the agent goes on with the task after that. |
+| Refused by the server (4xx, a JSON-RPC error, a tool error) | An ordinary error the body may catch. |
+
+A call that only reads is made up to three times when the connection or the
+server fails; then it raises an ordinary error. When a run breaks or hands over
+after a write went out, the agent that takes over is told what was already done.
+Steps and calls together are limited to 100 in one run. **Read only** is about
+the database: it does not stop an outside write, which binding and approval do.
+The third parameter, `p_environment`, is for later and must stay NULL.
 
 ### Handing over: `{"fallback": true}`
 

@@ -184,10 +184,11 @@ If it cannot be done under the rules below, reply {"action":"final_answer","answ
 # Rules
 - The body is a complete block: optional DECLARE, then BEGIN ... END. It becomes the body of a procedure with the parameters p_args jsonb and INOUT p_result jsonb. End by assigning p_result := jsonb_build_object('answer', <the text the agent would have answered>).
 - p_args->>'scheduled_at' is the time of the run. Use it in place of now() and current_date: the body may run several times for one run, and is also tried on past runs.
-- It may only read. Any write is an error.
+- It may only read the database. Any write to it is an error.
 - Name every table and function with its schema. The search path is empty.
 - What follows a rule (queries, sums, sorting, layout) is code. Only reading, judging or writing text is a model step.
 - A model step is allgres_private.fn_infer('<name>', <jsonb input>). It returns the answer as jsonb; use #>> '{}' for the text of a text answer. Give it only the data it needs, worked out by code. List each one in "steps", with instructions that stand on their own. No other way of calling a model is allowed.
+- A function listed below as outside the database is called with allgres_private.fn_call('<name>', <jsonb arguments>). It returns the tool's result as jsonb. Call it with exactly the arguments the agent would use: what a function that writes would be sent is compared with what the agent sent, and the draft is wrong when it differs or is left out. Work the arguments out from the data alone, never from now(), a random number or the order of unsorted rows. To send the same function twice in one run, give each call a name of its own: allgres_private.fn_call('<name>', <arguments>, p_name => 'first').
 - answer_format of a step is null (any text), {"type":"text","one_of":["a","b"],"max_length":80} (both optional), or {"type":"object","fields":{"name":{"type":"string|number|boolean|array|object"}}}. Use the narrowest one that fits.
 - When the data is not what the body expects (nothing found, a value it does not know), do not guess: p_result := jsonb_build_object('fallback', true, 'reason', '<what was missing>'); RETURN; and the agent does that run.
 - Never write a key or password into the body.
@@ -196,8 +197,10 @@ If it cannot be done under the rules below, reply {"action":"final_answer","answ
 What the agent is asked: $t$ || d.goal || CASE WHEN k.description <> '' THEN E'\nDescription: ' || k.description ELSE '' END
     || CASE WHEN k.answer_format IS NOT NULL THEN E'\nThe answer must have this format: ' || k.answer_format::text ELSE '' END;
 
-  SELECT string_agg(format(E'\n- "%s" is allgres_functions.%s(p_args jsonb) RETURNS jsonb. %s Arguments: %s', f.name, f.sql_ident, f.description, f.param_schema), '')
-  INTO v_fn FROM functions f WHERE f.handler = 'plpgsql' AND f.sql_ident IS NOT NULL AND EXISTS (
+  SELECT string_agg(CASE WHEN f.handler = 'plpgsql' THEN format(E'\n- "%s" is allgres_functions.%s(p_args jsonb) RETURNS jsonb. %s Arguments: %s', f.name, f.sql_ident, f.description, f.param_schema)
+      WHEN f.handler = 'http_get' THEN format(E'\n- "%s" is outside the database: fn_call without arguments returns {"status": number, "body": ...}. %s', f.name, f.description)
+      ELSE format(E'\n- "%s" is outside the database and %s. %s Arguments: %s', f.name, CASE WHEN function_writes(f.function_id) THEN 'may write' ELSE 'only reads' END, f.description, f.param_schema) END, '' ORDER BY f.name)
+  INTO v_fn FROM functions f WHERE (f.handler <> 'plpgsql' OR f.sql_ident IS NOT NULL) AND EXISTS (
     SELECT 1 FROM procedure_draft_runs x JOIN work_results w ON w.kind_id = d.kind_id AND w.task_id = x.task_id, jsonb_array_elements(w.steps) e
     WHERE x.draft_id = p_draft AND x.shown AND e->>'act' = 'call_function' AND lower(e->>'target') = lower(f.name));
   IF v_fn IS NOT NULL THEN v := v || E'\n\n# Functions the agent called' || v_fn; END IF;
@@ -305,7 +308,7 @@ END;
 $fn$;
 
 -- Why the body cannot be a draft, or NULL. Compiled in a throw-away object.
-CREATE FUNCTION allgres_private.draft_body_issue(p_body text, p_steps jsonb)
+CREATE FUNCTION allgres_private.draft_body_issue(p_agent uuid, p_body text, p_steps jsonb)
 RETURNS text LANGUAGE plpgsql SET search_path = allgres_private, pg_temp AS $fn$
 DECLARE v_step text;
 BEGIN
@@ -316,6 +319,13 @@ BEGIN
   FOR v_step IN SELECT m[1] FROM regexp_matches(p_body, 'fn_infer\s*\(\s*''([^'']*)''', 'gi') m LOOP
     IF NOT EXISTS (SELECT 1 FROM jsonb_array_elements(p_steps) e WHERE e->>'step' = v_step) THEN
       RETURN format('the body asks for the step "%s", which is not in "steps"', v_step);
+    END IF;
+  END LOOP;
+  FOR v_step IN SELECT m[1] FROM regexp_matches(p_body, 'fn_call\s*\(\s*''([^'']*)''', 'gi') m LOOP
+    -- As when the agent calls it: through a procedure it was given.
+    IF NOT EXISTS (SELECT 1 FROM functions f JOIN procedure_function_bindings USING (function_id) JOIN procedures p USING (procedure_id)
+                   WHERE lower(f.name) = lower(v_step) AND f.handler <> 'plpgsql' AND f.is_active AND p.is_active AND NOT p.is_draft AND agent_has_permission(p_agent, 'procedure', p.name)) THEN
+      RETURN format('fn_call is for functions outside the database that the agent may use, and "%s" is not one', v_step);
     END IF;
   END LOOP;
   BEGIN
@@ -342,7 +352,7 @@ BEGIN
   IF jsonb_typeof(v_steps) <> 'array' OR EXISTS (SELECT 1 FROM jsonb_array_elements(v_steps) x WHERE jsonb_typeof(x) <> 'object') THEN
     RETURN '"steps" must be a list of objects';
   END IF;
-  v_issue := draft_body_issue(v_body, v_steps);
+  v_issue := draft_body_issue(d.agent_id, v_body, v_steps);
   IF v_issue IS NOT NULL THEN RETURN v_issue; END IF;
   BEGIN
     v_procedure := d.procedure_id;
@@ -356,6 +366,10 @@ BEGIN
     FOR e IN SELECT * FROM jsonb_array_elements(v_steps) LOOP
       PERFORM fn_set_procedure_step(v_procedure, e->>'step', e->>'instructions', e->'answer_format');
     END LOOP;
+    -- It may call what its body names, and no more.
+    DELETE FROM procedure_function_bindings WHERE procedure_id = v_procedure;
+    PERFORM fn_bind_procedure_function(v_procedure, f.function_id) FROM functions f
+    WHERE lower(f.name) IN (SELECT lower(m[1]) FROM regexp_matches(v_body, 'fn_call\s*\(\s*''([^'']*)''', 'gi') m);
   EXCEPTION WHEN raise_exception THEN RETURN SQLERRM; END;
   UPDATE procedure_drafts SET status = 'trying', procedure_id = v_procedure, note = left(p_parsed->>'reason', 1000), updated_at = now() WHERE draft_id = d.draft_id;
   -- Another body: nothing said about the last one holds for it.
@@ -464,6 +478,37 @@ RETURNS void LANGUAGE sql SET search_path = allgres_private, pg_temp AS $fn$
   ON CONFLICT DO NOTHING
 $fn$;
 
+-- What the agent's own run got from the outside functions this one may call.
+-- Nothing a draft would write is sent: it is compared with these.
+CREATE FUNCTION allgres_private.agent_calls(p_trial uuid)
+RETURNS TABLE (function_id uuid, args jsonb, http_status int, body text, at timestamptz) LANGUAGE sql STABLE SET search_path = allgres_private, pg_temp AS $fn$
+  SELECT o.procedure_function_id, CASE WHEN o.kind = 'mcp' THEN COALESCE(o.request_body->'params'->'arguments', '{}') ELSE '{}' END, o.response_status, o.response_body, o.created_at
+  FROM procedure_draft_runs r JOIN outbound_calls o ON o.task_id = r.task_id
+  WHERE r.trial_task_id = p_trial AND o.kind IN ('mcp', 'function') AND o.procedure_function_id IS NOT NULL AND o.status = 'harvested'
+$fn$;
+
+-- What a draft's call would have got: NULL when the agent did not make it (as
+-- often). p_wait has just been stored.
+CREATE FUNCTION allgres_private.draft_call_outcome(p_trial uuid, p_wait uuid)
+RETURNS jsonb LANGUAGE sql STABLE SET search_path = allgres_private, pg_temp AS $fn$
+  SELECT fn_call_outcome(f.handler = 'mcp_call', c.http_status, c.body)
+  FROM procedure_waits w JOIN functions f USING (function_id) JOIN agent_calls(p_trial) c ON c.function_id = w.function_id AND c.args = w.input
+  WHERE w.wait_id = p_wait ORDER BY c.at
+  OFFSET (SELECT CASE WHEN w.writes THEN (SELECT count(*) - 1 FROM procedure_waits x WHERE x.call_id = w.call_id AND x.function_id = w.function_id AND x.input = w.input) ELSE 0 END
+          FROM procedure_waits w WHERE w.wait_id = p_wait) LIMIT 1
+$fn$;
+
+-- A write the agent made and this run did not, or NULL.
+CREATE FUNCTION allgres_private.draft_left_out(p_call uuid)
+RETURNS text LANGUAGE sql STABLE SET search_path = allgres_private, pg_temp AS $fn$
+  SELECT format('it left out "%s" with %s, which the agent sent', f.name, left(a.args::text, 300))
+  FROM (SELECT c.function_id, c.args, count(*) AS n FROM procedure_calls p CROSS JOIN LATERAL agent_calls(p.task_id) c
+        WHERE p.call_id = p_call AND function_writes(c.function_id) AND NOT fn_call_outcome(true, c.http_status, c.body) ? 'error' GROUP BY 1, 2) a
+  LEFT JOIN functions f USING (function_id)
+  WHERE a.n > (SELECT count(*) FROM procedure_waits w WHERE w.call_id = p_call AND w.function_id = a.function_id AND w.input = a.args)
+  ORDER BY f.name LIMIT 1
+$fn$;
+
 CREATE FUNCTION allgres_private.same_answer(p_want text, p_got text)
 RETURNS boolean LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $fn$
 BEGIN
@@ -507,7 +552,7 @@ BEGIN
   SELECT * INTO r FROM procedure_draft_runs WHERE trial_task_id = c.task_id AND status = 'running' FOR UPDATE;
   IF NOT FOUND THEN RETURN true; END IF;
   SELECT w.* INTO k FROM work_kinds w JOIN procedure_drafts d USING (kind_id) WHERE d.draft_id = r.draft_id;
-  v_issue := work_format_issue(k.answer_format, jsonb_build_object('answer', v_answer));
+  v_issue := COALESCE(work_format_issue(k.answer_format, jsonb_build_object('answer', v_answer)), draft_left_out(p_call));
   UPDATE procedure_draft_runs SET answer = CASE WHEN p_reason IS NULL THEN v_answer END, result = p_result, check_at = NULL, updated_at = now(),
     reason = COALESCE(p_reason, v_issue),
     status = CASE WHEN p_reason IS NULL AND v_issue IS NULL AND k.check_function_id IS NOT NULL THEN 'checking' ELSE 'done' END,
