@@ -217,7 +217,7 @@ impl Stopped {
         {
             return Stopped::Waiting(request);
         }
-        Stopped::Failed(e.message().to_string())
+        Stopped::Failed(crate::sandbox::error_text(e))
     }
 }
 

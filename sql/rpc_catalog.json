@@ -2019,6 +2019,62 @@
     ]
   },
   {
+    "action": "work.trial_start",
+    "guards": [
+      "require_admin_if_accounts_exist",
+      "session_user"
+    ],
+    "params": [
+      "cases",
+      "kind_id",
+      "max_cost_usd",
+      "models",
+      "session_token"
+    ]
+  },
+  {
+    "action": "work.trial_stop",
+    "guards": [
+      "require_admin_if_accounts_exist"
+    ],
+    "params": [
+      "session_token",
+      "trial_id"
+    ]
+  },
+  {
+    "action": "work.trial_judge",
+    "guards": [
+      "require_admin_if_accounts_exist",
+      "session_user"
+    ],
+    "params": [
+      "correct",
+      "run_id",
+      "session_token"
+    ]
+  },
+  {
+    "action": "work.unassign",
+    "guards": [
+      "require_admin_if_accounts_exist"
+    ],
+    "params": [
+      "kind_id",
+      "session_token"
+    ]
+  },
+  {
+    "action": "work.dismiss_models",
+    "guards": [
+      "require_admin_if_accounts_exist"
+    ],
+    "params": [
+      "kind_id",
+      "session_token"
+    ]
+  },
+  {
     "action": "schedules.create",
     "guards": [
       "require_admin_if_accounts_exist"

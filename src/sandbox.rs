@@ -91,6 +91,16 @@ where
     run_in_subtransaction_or(f, |e| e.message().to_string())
 }
 
+/// A caught error's message, marked when a read-only transaction refused a
+/// write: allgres_private.stop_trial_after_write looks for it, because the
+/// message itself is translated with the server's language.
+pub(crate) fn error_text(e: &pg_sys::panic::ErrorReportWithLevel) -> String {
+    if e.sql_error_code() == PgSqlErrorCode::ERRCODE_READ_ONLY_SQL_TRANSACTION {
+        return format!("tried to write: {}", e.message());
+    }
+    e.message().to_string()
+}
+
 /// Same, for a caller that needs more of a caught error than its message
 /// (src/procedure_exec.rs reads the detail of a procedure's pause).
 pub(crate) fn run_in_subtransaction_or<F, E>(

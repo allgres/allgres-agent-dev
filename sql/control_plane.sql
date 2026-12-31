@@ -4288,10 +4288,13 @@ BEGIN
       SELECT user_id FROM allgres_private.conversations WHERE session_id=t.session_id
     ) owners LIMIT 1
   );
+  -- The model the system found for this kind of work (sql/work_trials.sql) beats
+  -- the Agent default, and nothing a person chose.
   -- A model chosen for this one task (fn_canvas_run, sql/canvas.sql) beats
   -- both the Agent default and the chat preference; a function/procedure
   -- override still beats it.
   RETURN (SELECT llm_config FROM allgres_private.policies WHERE agent_id = t.agent_id)
+    || COALESCE((SELECT model FROM allgres_private.task_models WHERE task_id = p_task_id AND state NOT IN ('wrong', 'unreachable')), '{}'::jsonb)
     || COALESCE(v_user_cfg, '{}'::jsonb) || COALESCE(t.llm_override, '{}'::jsonb);
 END;
 $fn$;
@@ -4359,6 +4362,7 @@ BEGIN
     UPDATE allgres_private.tasks
     SET status = 'running', started_at = COALESCE(started_at, now()), updated_at = now()
     WHERE task_id = p_task_id;
+    IF t.started_at IS NULL THEN PERFORM allgres_private.use_work_model(p_task_id); END IF;
     t.status := 'running';
   END IF;
 
@@ -4711,7 +4715,7 @@ BEGIN
       SELECT * INTO v_experiment
       FROM allgres_private.model_experiments
       WHERE function_id = v_last_procedure_function_id AND status = 'running';
-      IF FOUND AND random() * 100 < v_experiment.canary_percent THEN
+      IF FOUND AND random() * 100 < v_experiment.canary_percent AND NOT allgres_private.is_model_trial(p_task_id) THEN
         v_effective_override := jsonb_build_object(
           'provider', v_experiment.candidate_provider, 'model', v_experiment.candidate_model
         );
@@ -4860,13 +4864,16 @@ BEGIN
       p_task_id, t.step_count + 1, 'error',
       jsonb_build_object('message', COALESCE(p_payload->>'message', 'error'))
     );
-    SELECT count(*) INTO v_err_n
-    FROM allgres_private.execution_logs
-    WHERE task_id = p_task_id AND role = 'error';
+    v_err_n := allgres_private.task_error_count(p_task_id);
     UPDATE allgres_private.tasks
     SET step_count = step_count + 1, updated_at = now()
     WHERE task_id = p_task_id;
     IF v_err_n > p.max_retries THEN
+      -- A cheaper model was at work: the agent's own gets its try before the task fails.
+      IF allgres_private.raise_work_task(p_task_id, CASE WHEN allgres_private.task_model_unreachable(p_task_id) THEN 'unreachable' ELSE 'wrong' END,
+           COALESCE(p_payload->>'message', 'error')) THEN
+        RETURN jsonb_build_object('action', 'continue', 'reason', 'raised');
+      END IF;
       UPDATE allgres_private.tasks
       SET status = 'failed', error = COALESCE(p_payload->>'message', 'error'), updated_at = now()
       WHERE task_id = p_task_id;
@@ -4933,6 +4940,10 @@ BEGIN
     RETURN jsonb_build_object('action', 'continue', 'reason', 'unknown_action');
   END IF;
 
+  IF allgres_private.stop_writing_trial(p_task_id, v_parsed) THEN
+    RETURN jsonb_build_object('action', 'done', 'reason', 'trial_only_reads');
+  END IF;
+
   IF v_action = 'final_answer' THEN
     -- Some OpenAI-compatible models follow the action correctly but name
     -- the payload `content` (or repeat the action name as `final_answer`).
@@ -4954,16 +4965,10 @@ BEGIN
       WHERE task_id = p_task_id;
       RETURN jsonb_build_object('action', 'continue', 'reason', 'final_answer_missing_answer');
     END IF;
-    UPDATE allgres_private.tasks
-    SET status = 'completed',
-        output = jsonb_build_object('answer', v_answer),
-        step_count = step_count + 1,
-        updated_at = now()
-    WHERE task_id = p_task_id;
-    UPDATE allgres_private.sessions
-    SET final_answer = v_answer
-    WHERE session_id = t.session_id;
-    PERFORM allgres_private.maybe_complete_session(t.session_id);
+    -- An answer of a cheaper model is checked before the task is done.
+    v_reason := allgres_private.hold_work_answer(p_task_id, v_answer);
+    IF v_reason IS NOT NULL THEN RETURN jsonb_build_object('action', v_reason); END IF;
+    PERFORM allgres_private.complete_task_answer(p_task_id, v_answer);
     RETURN jsonb_build_object('action', 'done');
   END IF;
 
@@ -6668,6 +6673,11 @@ BEGIN
         WHERE pc.task_id = tasks.task_id
           AND pc.status IN ('queued', 'in_flight', 'waiting')
       )
+      -- Its answer is being checked.
+      AND NOT EXISTS (
+        SELECT 1 FROM allgres_private.task_models tm
+        WHERE tm.task_id = tasks.task_id AND tm.state IN ('held', 'checking')
+      )
     ORDER BY created_at
     FOR UPDATE SKIP LOCKED
   LOOP
@@ -6676,11 +6686,12 @@ BEGIN
     -- once; a 'queued' task that hasn't started yet doesn't occupy a slot,
     -- it just waits longer. Excluding t.task_id itself matters for a
     -- 'running' task continuing its next turn: that's not a new slot, it
-    -- already holds the one it's in.
-    IF (
+    -- already holds the one it's in. A model being tried takes no slot: it must
+    -- not keep work waiting, and there is one at most for each kind of work.
+    IF NOT allgres_private.is_model_trial(t.task_id) AND (
       SELECT count(*) FROM allgres_private.tasks x
       WHERE x.agent_id = t.agent_id AND x.task_id <> t.task_id
-        AND x.status IN ('running', 'waiting_human', 'waiting_children')
+        AND x.status IN ('running', 'waiting_human', 'waiting_children') AND NOT allgres_private.is_model_trial(x.task_id)
     ) >= (SELECT max_concurrent_tasks FROM allgres_private.policies WHERE agent_id = t.agent_id) THEN
       CONTINUE;
     END IF;
@@ -6998,6 +7009,7 @@ BEGIN
       'task_id', r.task_id,
       'sql_ident', r.sql_ident,
       'args', r.args,
+      'read_only', allgres_private.is_model_trial(r.task_id),
       'pg_role', r.pg_role
     ));
     v_n := v_n + 1;
@@ -7039,6 +7051,10 @@ BEGIN
   UPDATE allgres_private.function_calls
   SET status = 'harvested', updated_at = now()
   WHERE call_id = p_call_id;
+
+  IF allgres_private.stop_trial_after_write(c.task_id, p_ok, p_error) THEN
+    RETURN jsonb_build_object('submit', jsonb_build_object('action', 'done', 'reason', 'trial_only_reads'), 'call_id', p_call_id);
+  END IF;
 
   SELECT name INTO v_fname FROM allgres_private.functions WHERE function_id = c.function_id;
 
@@ -7173,7 +7189,7 @@ BEGIN
       'task_id', r.task_id,
       'sql_ident', r.sql_ident,
       'args', r.args,
-      'read_only', r.read_only,
+      'read_only', r.read_only OR allgres_private.is_model_trial(r.task_id),
       'pg_role', r.pg_role
     ));
     v_n := v_n + 1;
@@ -7216,6 +7232,10 @@ BEGIN
   UPDATE allgres_private.procedure_calls
   SET status = 'harvested', updated_at = now()
   WHERE call_id = p_call_id;
+
+  IF allgres_private.stop_trial_after_write(c.task_id, p_ok, p_error) THEN
+    RETURN jsonb_build_object('submit', jsonb_build_object('action', 'done', 'reason', 'trial_only_reads'), 'call_id', p_call_id);
+  END IF;
 
   SELECT name INTO v_pname FROM allgres_private.procedures WHERE procedure_id = c.procedure_id;
 

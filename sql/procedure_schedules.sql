@@ -86,12 +86,13 @@ RETURNS void LANGUAGE plpgsql SET search_path = allgres_private, pg_temp AS $fn$
 DECLARE r record;
 BEGIN
   PERFORM advance_drafts();
+  PERFORM advance_work_trials();
   FOR r IN
     SELECT t.task_id, t.agent_id FROM procedure_calls c JOIN tasks t USING (task_id)
     WHERE c.direct AND c.status = 'queued' AND t.status = 'queued'
     ORDER BY c.created_at FOR UPDATE OF t SKIP LOCKED
   LOOP
-    IF (SELECT count(*) FROM tasks x WHERE x.agent_id = r.agent_id AND x.status IN ('running', 'waiting_human', 'waiting_children'))
+    IF (SELECT count(*) FROM tasks x WHERE x.agent_id = r.agent_id AND x.status IN ('running', 'waiting_human', 'waiting_children') AND NOT is_model_trial(x.task_id))
        < (SELECT max_concurrent_tasks FROM policies WHERE agent_id = r.agent_id) THEN
       UPDATE tasks SET status = 'running', started_at = COALESCE(started_at, now()), updated_at = now() WHERE task_id = r.task_id;
     END IF;

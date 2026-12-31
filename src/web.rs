@@ -521,6 +521,7 @@ fn handle_web_connection(mut s: TcpStream, cfg: &WebConfig) {
             .unwrap_or_else(|| "Allgres mock runtime OK".to_string());
         // "MOCK_BY_MODEL: {"small": "no", "large": "yes"}" answers by the name
         // of the model asked, so that a test has models that are right and wrong.
+        // A list is one answer for each turn of the task; the last one repeats.
         let by_model = request
             .get("messages")
             .and_then(Value::as_array)
@@ -530,7 +531,18 @@ fn handle_web_connection(mut s: TcpStream, cfg: &WebConfig) {
             .flat_map(str::lines)
             .find_map(|l| l.trim_start().strip_prefix("MOCK_BY_MODEL:"))
             .and_then(|t| serde_json::from_str::<Value>(t).ok())
-            .and_then(|m| Some(m.get(request.get("model")?.as_str()?)?.as_str()?.to_string()));
+            .and_then(|m| {
+                let turns = request.get("messages")?.as_array()?.iter();
+                let turn = turns
+                    .filter(|m| m.get("role").and_then(Value::as_str) == Some("assistant"))
+                    .count();
+                let said = m.get(request.get("model")?.as_str()?)?;
+                let said = match said.as_array() {
+                    Some(list) => list.get(turn).or(list.last())?,
+                    None => said,
+                };
+                Some(said.as_str()?.to_string())
+            });
         // "MOCK_ACTION: <json>" answers with that action instead, once: when
         // the request already carries a proposal that action made (a message
         // holding "proposal_id"), the mock finishes with a plain answer so the
