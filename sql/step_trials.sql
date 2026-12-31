@@ -57,7 +57,8 @@ CREATE TABLE allgres_private.step_trials (
   known        jsonb NOT NULL DEFAULT '{}'::jsonb,
   -- An ended trial is news on Home until someone has opened the step.
   seen         boolean NOT NULL DEFAULT false,
-  created_at   timestamptz NOT NULL DEFAULT now(),
+  -- Not now(): the newest one must be certain, also between two of one transaction.
+  created_at   timestamptz NOT NULL DEFAULT clock_timestamp(),
   ended_at     timestamptz,
   FOREIGN KEY (procedure_id, step) REFERENCES allgres_private.procedure_steps ON DELETE CASCADE
 );
