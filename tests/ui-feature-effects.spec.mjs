@@ -365,3 +365,63 @@ test('a schedule is registered as a kind of work, judged by a check and by a per
   await expect(page.locator('.wkProbe b')).toHaveText('none');
   await expect(page.locator('.wkAnswer').first()).toHaveAttribute('translate', 'no');
 });
+
+test('a cheaper model is found for a step: nothing is asked before Start, the right one is assigned and can be undone', async ({ page }) => {
+  test.setTimeout(120000);
+  const S = Date.now().toString(36);
+  await login(page, 'ui_admin', 'ui-admin-password');
+  await seed(page);
+  // Three models at the mock, which answers by the name of the model asked.
+  const prov = 'fx_steps' + S;
+  const provider_id = need(await api(page, { action: 'provider.create', name: prov, kind: 'openai_compat', base_url: baseURL + '/mock', allow_private_network: true })).provider_id;
+  for (const [model, price] of [['fx-large', 0.01], ['fx-medium', 0.002], ['fx-small', 0.001]]) {
+    need(await api(page, { action: 'models.registry_add', provider: prov, model }));
+    need(await api(page, { action: 'model_prices.set', provider_id, model, input_price_per_1k: price, output_price_per_1k: price }));
+  }
+  need(await api(page, { action: 'agents.create', name: 'fx_step' + S, system_prompt: 'Works.', llm_config: { provider: prov, model: 'fx-large' }, is_active: true }));
+  const agent = (await api(page, { action: 'agents.list' })).agents.find(x => x.name === 'fx_step' + S).agent_id;
+  const name = 'fx_steps_' + S;
+  const id = need(await api(page, { action: 'procedures.create', name, content: 'classifies', body: "BEGIN p_result := jsonb_build_object('answer', allgres_private.fn_infer('classify', p_args->'text')); END;" })).procedure_id;
+  need(await api(page, { action: 'procedures.steps.save', procedure_id: id, step: 'classify', instructions: 'Classify.\nMOCK_BY_MODEL: {"fx-small": "wish", "fx-medium": "bug", "fx-large": "bug"}', answer_format: { type: 'text', one_of: ['bug', 'wish'] } }));
+  need(await api(page, { action: 'permissions.grant', agent_id: agent, type: 'procedure', ref: name }));
+  await expect.poll(async () => (await api(page, { action: 'procedures.get', procedure_id: id })).procedure?.build_status, { timeout: 20000 }).toBe('built');
+  const sched = need(await api(page, { action: 'schedules.create', name: 'fx-steps-' + S, agent_id: agent, goal: 'Classify it.', interval_seconds: 86400, procedure_id: id, procedure_args: { text: 'It crashes' } })).schedule_id;
+  const step = () => api(page, { action: 'procedures.steps.get', procedure_id: id, step: 'classify' });
+  await expect.poll(async () => (await step()).cases.length, { timeout: 30000 }).toBe(1);
+
+  // From the schedule's kind of work to its step.
+  await go(page, 'Schedules');
+  await page.locator('#view tr', { hasText: 'fx-steps-' + S }).getByRole('button', { name: 'Analyze' }).click();
+  await page.locator('#wkSteps .wkStep').click();
+  await expect(page.locator('#stNow')).toHaveText('fx-large');
+  await expect(page.locator('#stFew')).toBeVisible();
+  await page.locator('.stRight').click();
+  await expect(page.locator('[data-case] .status')).toHaveText('right');
+  for (let i = 1; i <= 4; i++) {
+    await page.locator('#stAddCase').click();
+    await page.locator('#csInput').fill('It breaks ' + i);
+    await page.locator('#csExpected').fill(i === 1 ? 'nonsense' : 'bug');
+    await page.locator('#csSave').click();
+    if (i === 1) {
+      await expect(page.locator('#toast')).toContainText('does not fit');
+      await page.locator('#csExpected').fill('bug');
+      await page.locator('#csSave').click();
+    }
+    await expect(page.locator('[data-case]')).toHaveCount(i + 1);
+  }
+
+  // The dearer and the unpriced cannot be chosen; nothing was tried yet.
+  expect((await step()).trials).toEqual([]);
+  for (const m of ['fx-small', 'fx-medium']) await page.locator('tr', { hasText: m }).locator('.stCand').check();
+  await page.locator('#stStart').click();
+  await expect(page.locator('#stTrial')).toHaveAttribute('data-status', 'assigned', { timeout: 40000 });
+  await expect(page.locator('#stTrial [data-model="fx-small"] .status')).toHaveText('wrong');
+  await expect(page.locator('#stTrial [data-model="fx-medium"]')).toContainText('5 of 5');
+  await expect(page.locator('#stNow')).toHaveText('fx-medium');
+  // The next run uses it.
+  need(await api(page, { action: 'schedules.run_now', schedule_id: sched }));
+  await expect.poll(async () => (await api(page, { action: 'procedures.get', procedure_id: id })).steps[0].calls, { timeout: 30000 }).toBe(2);
+  await page.locator('#stUndo').click();
+  await expect(page.locator('#stNow')).toHaveText('fx-large');
+  await expect(page.locator('#stUndo')).toHaveCount(0);
+});

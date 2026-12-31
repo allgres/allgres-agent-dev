@@ -345,7 +345,8 @@ pub(crate) fn pump_function_calls() -> usize {
     n
 }
 
-/// Runs the check functions of runs that just finished (sql/work_kinds.sql).
+/// Runs check functions: of runs that just finished (sql/work_kinds.sql), and
+/// of answers of model steps and of their trials (sql/step_trials.sql).
 pub(crate) fn pump_work_checks() -> usize {
     let claimed = BackgroundWorker::transaction(|| {
         if !drop_privileges() {
@@ -365,9 +366,7 @@ pub(crate) fn pump_work_checks() -> usize {
     };
     for check in checks {
         let text = |key: &str| check.get(key).and_then(Value::as_str);
-        let (Some(kind), Some(task), Some(sql_ident)) =
-            (text("kind_id"), text("task_id"), text("sql_ident"))
-        else {
+        let (Some(what), Some(sql_ident)) = (check.get("ref"), text("sql_ident")) else {
             continue;
         };
         let args = check.get("args").cloned().unwrap_or_else(|| json!({}));
@@ -378,14 +377,14 @@ pub(crate) fn pump_work_checks() -> usize {
         BackgroundWorker::transaction(|| {
             // Not recorded: the row is given up as unfinished after a while.
             if !drop_privileges() {
-                pgrx::warning!("Allgres: work check of task {} not recorded -- privilege drop failed", task);
+                pgrx::warning!("Allgres: check {} not recorded -- privilege drop failed", what);
                 return;
             }
             if let Err(e) = Spi::run_with_args(
-                "SELECT allgres_public.fn_complete_work_check($1::uuid, $2::uuid, $3, $4)",
-                &[kind.into(), task.into(), result.into(), error.into()],
+                "SELECT allgres_public.fn_complete_work_check($1, $2, $3)",
+                &[JsonB(what.clone()).into(), result.into(), error.into()],
             ) {
-                pgrx::warning!("Allgres: fn_complete_work_check failed for task {}: {}", task, e);
+                pgrx::warning!("Allgres: fn_complete_work_check failed for {}: {}", what, e);
             }
         });
     }

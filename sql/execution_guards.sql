@@ -82,7 +82,7 @@ RETURNS jsonb LANGUAGE sql STABLE SET search_path = allgres_private, pg_temp AS 
   SELECT jsonb_build_object(
     'procedure', (SELECT to_jsonb(p) FROM procedures p
       WHERE p_queue = 'procedure_calls' AND p.procedure_id = (p_request->>'procedure_id')::uuid),
-    'steps', COALESCE((SELECT jsonb_agg(to_jsonb(s) ORDER BY s.step) FROM procedure_steps s
+    'steps', COALESCE((SELECT jsonb_agg(to_jsonb(s) - ARRAY['assigned', 'assigned_at'] ORDER BY s.step) FROM procedure_steps s
       WHERE p_queue = 'procedure_calls' AND s.procedure_id = (p_request->>'procedure_id')::uuid), '[]'::jsonb),
     'functions', COALESCE((SELECT jsonb_agg(to_jsonb(f) ORDER BY f.function_id)
       FROM functions f WHERE

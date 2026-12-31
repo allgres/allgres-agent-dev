@@ -30,6 +30,7 @@ pub(crate) enum OutboundQueue {
     McpProbe,
     McpOauth,
     DecisionAsk,
+    StepTrial,
 }
 
 pub(crate) struct OutboundJob {

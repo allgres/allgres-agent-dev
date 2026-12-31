@@ -67,7 +67,7 @@ From the last 30 runs that were not wrong (at least 5):
 | Could be all code | Every step follows a rule |
 | Part code, part model | Some steps read, judge or write |
 | Needs an agent for now | A step delegates, or calls something outside the database |
-| Already a procedure | A [scheduled procedure](procedures.md#run-from-a-schedule) does it |
+| Already a procedure | A [scheduled procedure](procedures.md#run-from-a-schedule) does it. Its model steps are listed, each with a way to a [cheaper model](procedures.md#a-cheaper-model-for-a-step) |
 
 A query that is always the same but for its values, arguments that were in the
 goal or an earlier result, and an answer that was in an earlier result are

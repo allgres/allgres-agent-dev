@@ -2225,6 +2225,13 @@ CREATE TABLE IF NOT EXISTS allgres_private.procedure_steps (
   updated_at    timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (procedure_id, step)
 );
+-- check_function_id: judges each answer before the run goes on. assigned: the
+-- model a trial found (sql/step_trials.sql), {"provider","model"}. Kept apart
+-- from llm_config, which only a person sets.
+ALTER TABLE allgres_private.procedure_steps
+  ADD COLUMN IF NOT EXISTS check_function_id uuid REFERENCES allgres_private.functions(function_id) ON DELETE SET NULL,
+  ADD COLUMN IF NOT EXISTS assigned jsonb,
+  ADD COLUMN IF NOT EXISTS assigned_at timestamptz;
 
 -- The answers one run already has, so running it again does not ask again.
 CREATE TABLE IF NOT EXISTS allgres_private.procedure_waits (
@@ -2241,6 +2248,13 @@ CREATE TABLE IF NOT EXISTS allgres_private.procedure_waits (
   updated_at  timestamptz NOT NULL DEFAULT now(),
   UNIQUE (call_id, step, input_hash)
 );
+-- raised: the assigned model's answer could not be used, so the step's original
+-- model answers. check_status: 'answer' is there but still being checked.
+ALTER TABLE allgres_private.procedure_waits
+  ADD COLUMN IF NOT EXISTS raised boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS check_status text CHECK (check_status IN ('queued', 'in_flight')),
+  ADD COLUMN IF NOT EXISTS check_at timestamptz;
+CREATE INDEX IF NOT EXISTS procedure_waits_check_idx ON allgres_private.procedure_waits (check_at) WHERE check_status IS NOT NULL;
 
 -- 'embedding': fn_search_agents' own query text, queued and claimed exactly
 -- like 'llm' (same provider/auth_kind resolution in fn_claim_outbound, same
@@ -7313,6 +7327,14 @@ EXCEPTION WHEN others THEN
 END;
 $fn$;
 
+-- What these tokens cost at the model's price; NULL when either is unknown.
+CREATE OR REPLACE FUNCTION allgres_private.llm_call_cost(p_provider_id uuid, p_model text, p_usage jsonb)
+RETURNS numeric LANGUAGE sql STABLE SET search_path = allgres_private, pg_temp AS $fn$
+  SELECT COALESCE((p_usage->>'prompt_tokens')::numeric, 0) / 1000.0 * input_price_per_1k
+       + COALESCE((p_usage->>'completion_tokens')::numeric, 0) / 1000.0 * output_price_per_1k
+  FROM allgres_private.llm_model_prices WHERE provider_id = p_provider_id AND model = p_model AND p_usage IS NOT NULL
+$fn$;
+
 -- Tokens and cost of one answered model call, on its own row and on the
 -- budget of the schedule that started its task. Used by a turn of an agent
 -- ('llm') and by a model step of a procedure ('infer', sql/procedure_infer.sql).
@@ -7324,7 +7346,6 @@ AS $fn$
 DECLARE
   c allgres_private.outbound_calls%ROWTYPE;
   v_usage jsonb;
-  v_price allgres_private.llm_model_prices%ROWTYPE;
   v_cost_usd numeric;
   v_schedule_id uuid;
 BEGIN
@@ -7337,17 +7358,7 @@ BEGIN
   -- this (provider_id, model) pair has a price row -- an unpriced model
   -- must never look free.
   v_usage := allgres_private.llm_usage_from_http(p_body);
-  v_cost_usd := NULL;
-  IF v_usage IS NOT NULL THEN
-    SELECT * INTO v_price
-    FROM allgres_private.llm_model_prices
-    WHERE provider_id = c.provider_id AND model = (c.request_body->>'model');
-    IF FOUND THEN
-      v_cost_usd :=
-        (COALESCE((v_usage->>'prompt_tokens')::numeric, 0) / 1000.0) * v_price.input_price_per_1k
-        + (COALESCE((v_usage->>'completion_tokens')::numeric, 0) / 1000.0) * v_price.output_price_per_1k;
-    END IF;
-  END IF;
+  v_cost_usd := allgres_private.llm_call_cost(c.provider_id, c.request_body->>'model', v_usage);
   UPDATE allgres_private.outbound_calls
   SET prompt_tokens = (v_usage->>'prompt_tokens')::int,
       completion_tokens = (v_usage->>'completion_tokens')::int,

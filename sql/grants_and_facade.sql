@@ -380,7 +380,9 @@ GRANT EXECUTE ON FUNCTION allgres_public.fn_complete_mcp_probe(uuid, int, text) 
 GRANT EXECUTE ON FUNCTION allgres_public.fn_watchdog(int) TO worker;
 GRANT EXECUTE ON FUNCTION allgres_public.fn_run_schedules() TO worker;
 GRANT EXECUTE ON FUNCTION allgres_public.fn_claim_work_checks(int) TO worker;
-GRANT EXECUTE ON FUNCTION allgres_public.fn_complete_work_check(uuid, uuid, jsonb, text) TO worker;
+GRANT EXECUTE ON FUNCTION allgres_public.fn_complete_work_check(jsonb, jsonb, text) TO worker;
+GRANT EXECUTE ON FUNCTION allgres_public.fn_claim_step_trials() TO worker;
+GRANT EXECUTE ON FUNCTION allgres_public.fn_complete_step_trial(uuid, int, text) TO worker;
 GRANT EXECUTE ON FUNCTION allgres_public.fn_run_sandboxed_sql(text) TO sandbox;
 
 -- fn_llm_complete (Phase 3e): the one function a Procedure body itself may
@@ -604,6 +606,10 @@ BEGIN
           WHERE c.is_enabled AND c.health IN ('auth_needed', 'unreachable', 'changed') AND c.name NOT LIKE 'selftest%'
         ), '[]'::jsonb),
         'held_events', (SELECT count(*) FROM allgres_private.inbound_events WHERE status = 'held'),
+        -- Trials of a cheaper model that ended and no one has looked at yet.
+        'step_trials_ended', (SELECT COALESCE(jsonb_agg(jsonb_build_object('procedure_id', t.procedure_id, 'procedure', p.name, 'step', t.step,
+            'status', t.status, 'model', (SELECT m.model FROM allgres_private.step_trial_models m WHERE m.trial_id = t.trial_id AND m.status = 'passed' AND m.position > 0)) ORDER BY t.ended_at DESC), '[]'::jsonb)
+          FROM allgres_private.step_trials t JOIN allgres_private.procedures p USING (procedure_id) WHERE t.status <> 'running' AND NOT t.seen),
         'team_handoffs_pending', (SELECT count(*) FROM allgres_private.team_handoffs WHERE status = 'pending'),
         'agents', (SELECT count(*) FROM allgres_private.agents WHERE name NOT LIKE 'selftest%'),
         'active_agents', (SELECT count(*) FROM allgres_private.agents WHERE is_active AND name NOT LIKE 'selftest%'),
@@ -2364,12 +2370,42 @@ BEGIN
       PERFORM allgres_private.require_admin_if_accounts_exist(p_request->>'session_token');
       RETURN allgres_public.fn_set_procedure_step(
         (p_request->>'procedure_id')::uuid, p_request->>'step', p_request->>'instructions',
-        p_request->'answer_format', NULLIF(p_request->>'max_inputs', '')::int, p_request->'llm_config'
+        p_request->'answer_format', NULLIF(p_request->>'max_inputs', '')::int, p_request->'llm_config',
+        NULLIF(p_request->>'check_function_id', '')::uuid
       );
 
     WHEN 'procedures.steps.delete' THEN
       PERFORM allgres_private.require_admin_if_accounts_exist(p_request->>'session_token');
       RETURN allgres_public.fn_delete_procedure_step((p_request->>'procedure_id')::uuid, p_request->>'step');
+
+    -- A step's cases, and trials of cheaper models for it (sql/step_trials.sql).
+    WHEN 'procedures.steps.get' THEN
+      PERFORM allgres_private.require_admin_if_accounts_exist(p_request->>'session_token');
+      RETURN allgres_public.fn_step_get((p_request->>'procedure_id')::uuid, p_request->>'step', NULLIF(p_request->>'agent_id', '')::uuid);
+
+    WHEN 'procedures.steps.case_save' THEN
+      PERFORM allgres_private.require_admin_if_accounts_exist(p_request->>'session_token');
+      RETURN allgres_public.fn_step_case_save((p_request->>'procedure_id')::uuid, p_request->>'step', NULLIF(p_request->>'case_id', '')::uuid,
+        (p_request->>'correct')::boolean, p_request->>'expected', p_request->'input',
+        (SELECT user_id FROM allgres_private.session_user(p_request->>'session_token')));
+
+    WHEN 'procedures.steps.case_delete' THEN
+      PERFORM allgres_private.require_admin_if_accounts_exist(p_request->>'session_token');
+      RETURN allgres_public.fn_step_case_delete((p_request->>'case_id')::uuid);
+
+    WHEN 'procedures.steps.trial_start' THEN
+      PERFORM allgres_private.require_admin_if_accounts_exist(p_request->>'session_token');
+      RETURN allgres_public.fn_step_trial_start((p_request->>'procedure_id')::uuid, p_request->>'step', NULLIF(p_request->>'agent_id', '')::uuid,
+        p_request->'models', NULLIF(p_request->>'cases', '')::int, NULLIF(p_request->>'max_cost_usd', '')::numeric,
+        (SELECT user_id FROM allgres_private.session_user(p_request->>'session_token')));
+
+    WHEN 'procedures.steps.trial_stop' THEN
+      PERFORM allgres_private.require_admin_if_accounts_exist(p_request->>'session_token');
+      RETURN allgres_public.fn_step_trial_stop((p_request->>'trial_id')::uuid);
+
+    WHEN 'procedures.steps.unassign' THEN
+      PERFORM allgres_private.require_admin_if_accounts_exist(p_request->>'session_token');
+      RETURN allgres_public.fn_step_unassign((p_request->>'procedure_id')::uuid, p_request->>'step');
 
     WHEN 'procedures.rollback' THEN
       PERFORM allgres_private.require_admin_if_accounts_exist(p_request->>'session_token');

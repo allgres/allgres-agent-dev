@@ -5317,7 +5317,8 @@ BEGIN
     'canvas.groups.merge', 'canvas.groups.set_member', 'canvas.delegation.add', 'canvas.delegation.remove',
     'canvas.grant', 'canvas.templates.save', 'canvas.templates.delete', 'canvas.templates.instantiate',
     'canvas.run', 'agents.set_task_model',
-    'procedures.steps.save', 'procedures.steps.delete',
+    'procedures.steps.save', 'procedures.steps.delete', 'procedures.steps.get', 'procedures.steps.case_save', 'procedures.steps.case_delete',
+    'procedures.steps.trial_start', 'procedures.steps.trial_stop', 'procedures.steps.unassign',
     'org.state', 'org.units.save', 'org.units.delete', 'org.roles.save', 'org.roles.delete',
     'org.memberships.add', 'org.memberships.remove', 'approval_rules.save', 'approval_rules.delete',
     'approval_delegations.add', 'approval_delegations.remove',
@@ -5349,7 +5350,8 @@ BEGIN
     'canvas.groups.merge', 'canvas.groups.set_member', 'canvas.delegation.add', 'canvas.delegation.remove',
     'canvas.grant', 'canvas.templates.save', 'canvas.templates.delete', 'canvas.templates.instantiate',
     'canvas.run', 'agents.set_task_model',
-    'procedures.steps.save', 'procedures.steps.delete',
+    'procedures.steps.save', 'procedures.steps.delete', 'procedures.steps.get', 'procedures.steps.case_save', 'procedures.steps.case_delete',
+    'procedures.steps.trial_start', 'procedures.steps.trial_stop', 'procedures.steps.unassign',
     'org.state', 'org.units.save', 'org.units.delete', 'org.roles.save', 'org.roles.delete',
     'org.memberships.add', 'org.memberships.remove', 'approval_rules.save', 'approval_rules.delete',
     'approval_delegations.add', 'approval_delegations.remove',
@@ -5390,6 +5392,7 @@ v := v || allgres_private.delegation_prompt_selftest_cases();
   v := v || allgres_private.procedure_infer_selftest_cases();
   v := v || allgres_private.procedure_schedule_selftest_cases();
   v := v || allgres_private.work_selftest_cases();
+  v := v || allgres_private.step_trial_selftest_cases();
   v := v || allgres_private.agent_clone_selftest_cases();
   v := v || allgres_private.user_prefs_selftest_cases();
   v := v || allgres_private.provider_test_selftest_cases();
@@ -9070,6 +9073,200 @@ BEGIN
 END;
 $fn$;
 
+-- Cases, trials and the cheaper model of a step (sql/step_trials.sql).
+CREATE OR REPLACE FUNCTION allgres_private.step_trial_selftest_cases()
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = allgres_private, allgres_public, pg_temp AS $fn$
+DECLARE
+  v jsonb := '[]'::jsonb; ok boolean; r jsonb; c jsonb; a uuid; p uuid; prov uuid; other uuid; t uuid; tr uuid; f uuid; w uuid; call uuid; i int; v_err text;
+  fmt jsonb := '{"type":"object","fields":{"kind":{"type":"string","one_of":["a","b"]},"note":{"type":"string","optional":true}}}';
+  good text := '{"choices":[{"message":{"content":"{\"kind\":\"a\"}"}}],"usage":{"prompt_tokens":1000,"completion_tokens":1000}}';
+  bad text := '{"choices":[{"message":{"content":"{\"kind\":\"b\"}"}}],"usage":{"prompt_tokens":1000,"completion_tokens":1000}}';
+BEGIN
+  UPDATE step_trials SET status = 'stopped' WHERE status = 'running'; -- rolled back with everything here
+  INSERT INTO llm_providers (name, kind, base_url, allow_private_network) VALUES ('zz21_p', 'openai_compat', 'http://192.0.2.10:1234/v1', true) RETURNING provider_id INTO prov;
+  INSERT INTO llm_models (provider_id, model) VALUES (prov, 'big'), (prov, 'tiny'), (prov, 'mid'), (prov, 'huge'), (prov, 'free') ON CONFLICT DO NOTHING;
+  INSERT INTO llm_model_prices VALUES (prov, 'big', 0.01, 0.01), (prov, 'tiny', 0.001, 0.001), (prov, 'mid', 0.002, 0.002), (prov, 'huge', 0.1, 0.1);
+  a := (fn_create_agent('zz21_agent', 'x')->>'agent_id')::uuid;
+  PERFORM fn_set_policy(a, NULL, NULL, NULL, '{"provider":"zz21_p","model":"big","temperature":0.3}'::jsonb);
+  p := (fn_create_procedure('zz21_proc', 'x', 'BEGIN p_result := allgres_private.fn_infer(''classify'', p_args); END')->>'procedure_id')::uuid;
+  UPDATE procedures SET build_status = 'built' WHERE procedure_id = p;
+  PERFORM fn_grant_permission(a, 'procedure', 'zz21_proc');
+  PERFORM fn_set_procedure_step(p, 'classify', 'Classify.', fmt);
+
+  -- Comparing with the right answer.
+  ok := step_answer_differs(fmt, '{"kind":"a"}', '{"kind":"a","extra":1,"note":null}') IS NULL
+    AND step_answer_differs(fmt, '{"kind":"a"}', '{"kind":"b"}') = 'field "kind" is not right'
+    AND step_answer_differs(fmt, '{"kind":"a"}', '{"kind":"a","note":"x"}') IS NOT NULL
+    AND step_answer_differs('{"type":"object","fields":{"n":{"type":"number"}}}', '{"n":12.30}', '{"n":12.3}') IS NULL
+    AND step_answer_differs(NULL, '"yes"', '"yes"') IS NULL AND step_answer_differs(NULL, '"yes"', '"no"') IS NOT NULL;
+  v := v || jsonb_build_array(jsonb_build_object('name', 'a_steps_answer_is_compared_with_the_right_one_field_by_field', 'ok', ok));
+
+  -- An answered step leaves a case; a person judges it.
+  t := (fn_create_session(a, 'zz21')->>'task_id')::uuid;
+  UPDATE tasks SET status = 'running' WHERE task_id = t;
+  INSERT INTO procedure_calls (task_id, procedure_id, agent_id, args, status) VALUES (t, p, a, '{}', 'in_flight') RETURNING call_id INTO call;
+  PERFORM fn_suspend_procedure_call(call, '{"step":"classify","input":"one"}');
+  UPDATE outbound_calls SET status = 'in_flight' WHERE task_id = t AND kind = 'infer';
+  PERFORM fn_complete_outbound((SELECT call_id FROM outbound_calls WHERE task_id = t AND kind = 'infer'), 200, good);
+  r := fn_step_get(p, 'classify');
+  c := r->'cases'->0;
+  ok := jsonb_array_length(r->'cases') = 1 AND c->>'input' = 'one' AND (c->>'answer')::jsonb = '{"kind":"a"}' AND r->>'usable_cases' = '0' AND r->>'agent_id' = a::text;
+  PERFORM fn_step_case_save(p, 'classify', (c->>'case_id')::uuid, false, '{"kind":"b"}');
+  ok := ok AND (SELECT NOT person_correct AND expected = '{"kind":"b"}' FROM step_cases WHERE case_id = (c->>'case_id')::uuid);
+  PERFORM fn_step_case_save(p, 'classify', (c->>'case_id')::uuid, true);
+  ok := ok AND (SELECT person_correct AND expected = answer FROM step_cases WHERE case_id = (c->>'case_id')::uuid)
+    AND (SELECT count(*) = 2 FROM decision_records WHERE source_kind = 'step_case' AND source_id = (c->>'case_id')::uuid);
+  v := v || jsonb_build_array(jsonb_build_object('name', 'an_answered_step_leaves_a_case_a_person_can_judge', 'ok', ok));
+  v_err := NULL;
+  BEGIN PERFORM fn_step_case_save(p, 'classify', NULL, NULL, '{"kind":"z"}', '"two"'); EXCEPTION WHEN OTHERS THEN v_err := SQLERRM; END;
+  ok := v_err LIKE 'the right answer does not fit%'; v_err := NULL;
+  BEGIN PERFORM fn_step_case_save(p, 'classify', NULL, NULL, NULL, '"two"'); EXCEPTION WHEN OTHERS THEN v_err := SQLERRM; END;
+  ok := ok AND v_err LIKE 'give the right answer%';
+  v := v || jsonb_build_array(jsonb_build_object('name', 'a_case_needs_a_right_answer_that_fits', 'ok', ok));
+
+  -- What may be tried, and that nothing is asked before the start.
+  r := fn_step_get(p, 'classify');
+  ok := (SELECT jsonb_object_agg(e->>'model', COALESCE(e->>'issue', 'ok')) FROM jsonb_array_elements(r->'candidates') e WHERE e->>'provider' = 'zz21_p')
+      = '{"tiny":"ok","mid":"ok","huge":"not_cheaper","free":"no_price"}' AND r->'own'->>'model' = 'big' AND (r->'own'->>'est_cost')::numeric = 0.02;
+  v_err := NULL;
+  BEGIN PERFORM fn_step_trial_start(p, 'classify', a, '[{"provider":"zz21_p","model":"tiny"}]', 5); EXCEPTION WHEN OTHERS THEN v_err := SQLERRM; END;
+  ok := ok AND v_err LIKE 'only 1 of the 5 cases%';
+  FOR i IN 2..5 LOOP PERFORM fn_step_case_save(p, 'classify', NULL, NULL, '{"kind":"a"}', to_jsonb('case ' || i)); END LOOP;
+  v_err := NULL;
+  BEGIN PERFORM fn_step_trial_start(p, 'classify', a, '[{"provider":"zz21_p","model":"free"}]', 5); EXCEPTION WHEN OTHERS THEN v_err := SQLERRM; END;
+  ok := ok AND v_err LIKE '%has no price%'; v_err := NULL;
+  BEGIN PERFORM fn_step_trial_start(p, 'classify', a, '[{"provider":"zz21_p","model":"huge"}]', 5); EXCEPTION WHEN OTHERS THEN v_err := SQLERRM; END;
+  ok := ok AND v_err LIKE 'none of these models is cheaper%';
+  INSERT INTO agent_models (agent_id, provider_id, model) VALUES (a, prov, 'big'), (a, prov, 'mid');
+  v_err := NULL;
+  BEGIN PERFORM fn_step_trial_start(p, 'classify', a, '[{"provider":"zz21_p","model":"tiny"}]', 5); EXCEPTION WHEN OTHERS THEN v_err := SQLERRM; END;
+  ok := ok AND v_err LIKE '%not among the models%' AND fn_claim_step_trials()->>'count' = '0' AND NOT EXISTS (SELECT 1 FROM step_trials WHERE procedure_id = p);
+  DELETE FROM agent_models WHERE agent_id = a;
+  v := v || jsonb_build_array(jsonb_build_object('name', 'a_trial_needs_cases_prices_and_allowed_models_and_nothing_is_asked_before', 'ok', ok));
+
+  -- Own model, then tiny (wrong at once), then mid (right five times).
+  tr := (fn_step_trial_start(p, 'classify', a, '[{"provider":"zz21_p","model":"mid"},{"provider":"zz21_p","model":"huge"},{"provider":"zz21_p","model":"tiny"}]', 5)->>'trial_id')::uuid;
+  r := fn_claim_step_trials();
+  ok := r->>'count' = '2' AND r->'calls'->0->'body'->>'model' = 'big' AND r->'calls'->0->'body'->>'temperature' = '0.3' AND fn_claim_step_trials()->>'count' = '0';
+  FOR i IN 1..40 LOOP
+    FOR c IN SELECT * FROM jsonb_array_elements(r->'calls') LOOP
+      PERFORM fn_complete_step_trial((c->>'call_id')::uuid, 200, CASE WHEN c->'body'->>'model' = 'tiny' THEN bad ELSE good END);
+    END LOOP;
+    r := fn_claim_step_trials();
+    EXIT WHEN r->>'count' = '0';
+  END LOOP;
+  r := step_trial_json(tr);
+  ok := ok AND r->>'status' = 'assigned' AND (SELECT string_agg((e->>'model') || ':' || (e->>'status') || ':' || (e->>'right'), ' ' ORDER BY (e->>'position')::int) FROM jsonb_array_elements(r->'models') e)
+      = 'big:passed:5 tiny:failed:0 mid:passed:5 huge:not_cheaper:0'
+    -- tiny was stopped at its first wrong answer; the second was on its way.
+    AND r->'models'->1->>'asked' = '2' AND (r->>'spent_usd')::numeric = 5 * 0.02 + 2 * 0.002 + 5 * 0.004
+    AND (SELECT assigned = '{"provider":"zz21_p","model":"mid"}' FROM procedure_steps WHERE procedure_id = p);
+  v := v || jsonb_build_array(jsonb_build_object('name', 'the_cheapest_model_right_every_time_is_assigned', 'ok', ok, 'trial', r));
+  ok := NOT EXISTS (SELECT 1 FROM step_trial_answers x JOIN outbound_calls o ON o.call_id = x.answer_id) AND work_task_cost(t) = ROW(0.02::numeric, 0);
+  v := v || jsonb_build_array(jsonb_build_object('name', 'a_trials_calls_are_in_no_tasks_numbers', 'ok', ok));
+
+  -- At work: the assigned model answers; a wrong answer goes to the original one, for this step only.
+  UPDATE procedure_calls SET status = 'in_flight' WHERE call_id = call;
+  PERFORM fn_suspend_procedure_call(call, '{"step":"classify","input":"new"}');
+  ok := (SELECT request_body->>'model' = 'mid' AND request_body->'temperature' IS NULL FROM outbound_calls WHERE task_id = t AND kind = 'infer' AND status = 'queued');
+  UPDATE outbound_calls SET status = 'in_flight' WHERE task_id = t AND status = 'queued' RETURNING call_id INTO w;
+  PERFORM fn_complete_outbound(w, 200, '{"choices":[{"message":{"content":"no idea"}}]}');
+  SELECT ok AND request_body->>'model' = 'big' AND jsonb_array_length(request_body->'messages') = 2 INTO ok FROM outbound_calls WHERE task_id = t AND kind = 'infer' AND status = 'queued';
+  ok := ok AND (SELECT count(*) = 3 FROM outbound_calls WHERE task_id = t AND kind = 'infer');
+  UPDATE outbound_calls SET status = 'in_flight' WHERE task_id = t AND status = 'queued' RETURNING call_id INTO w;
+  PERFORM fn_complete_outbound(w, 200, good);
+  ok := ok AND (SELECT status = 'answered' AND raised FROM procedure_waits WHERE call_id = call AND input = '"new"');
+  v := v || jsonb_build_array(jsonb_build_object('name', 'a_wrong_answer_goes_to_the_original_model_for_that_step_only', 'ok', COALESCE(ok, false)));
+  -- An agent held to other models keeps the original one.
+  INSERT INTO agent_models (agent_id, provider_id, model) VALUES (a, prov, 'big');
+  ok := (SELECT usable_step_assignment(s, a) IS NULL FROM procedure_steps s WHERE procedure_id = p);
+  DELETE FROM agent_models WHERE agent_id = a;
+  ok := ok AND (SELECT usable_step_assignment(s, a) IS NOT NULL FROM procedure_steps s WHERE procedure_id = p);
+  UPDATE llm_models SET is_enabled = false WHERE provider_id = prov AND model = 'mid';
+  ok := ok AND (SELECT usable_step_assignment(s, a) IS NULL FROM procedure_steps s WHERE procedure_id = p);
+  UPDATE llm_models SET is_enabled = true WHERE provider_id = prov;
+  v := v || jsonb_build_array(jsonb_build_object('name', 'an_assigned_model_must_be_on_and_allowed_for_the_agent', 'ok', ok));
+  -- The same scope of approval before and after an assignment; a person's change undoes it.
+  r := local_execution_scope('procedure_calls', jsonb_build_object('procedure_id', p));
+  PERFORM fn_step_unassign(p, 'classify');
+  ok := r = local_execution_scope('procedure_calls', jsonb_build_object('procedure_id', p));
+  UPDATE procedure_steps SET assigned = '{"provider":"zz21_p","model":"mid"}' WHERE procedure_id = p;
+  PERFORM fn_set_procedure_step(p, 'classify', 'Classify.', fmt, 6);
+  ok := ok AND (SELECT assigned IS NOT NULL FROM procedure_steps WHERE procedure_id = p);
+  tr := (fn_step_trial_start(p, 'classify', a, '[{"provider":"zz21_p","model":"tiny"}]', 5)->>'trial_id')::uuid;
+  PERFORM fn_set_procedure_step(p, 'classify', 'Classify well.', fmt, 6);
+  ok := ok AND (SELECT assigned IS NULL FROM procedure_steps WHERE procedure_id = p) AND (SELECT status = 'stopped' AND note = 'the step was changed' FROM step_trials WHERE trial_id = tr);
+  v := v || jsonb_build_array(jsonb_build_object('name', 'a_change_by_a_person_undoes_the_assignment_and_stops_the_trial', 'ok', ok));
+
+  -- The own model fails; the budget is reached; a lost call is asked again and counted.
+  tr := (fn_step_trial_start(p, 'classify', a, '[{"provider":"zz21_p","model":"tiny"}]', 5)->>'trial_id')::uuid;
+  r := fn_claim_step_trials();
+  PERFORM fn_complete_step_trial((r->'calls'->0->>'call_id')::uuid, 200, bad);
+  PERFORM fn_complete_step_trial((r->'calls'->1->>'call_id')::uuid, 200, good);
+  ok := (SELECT status = 'own_failed' FROM step_trials WHERE trial_id = tr) AND fn_claim_step_trials()->>'count' = '0'
+    AND (SELECT status = 'not_tried' FROM step_trial_models WHERE trial_id = tr AND position = 1);
+  v := v || jsonb_build_array(jsonb_build_object('name', 'a_trial_ends_when_the_steps_own_model_is_wrong', 'ok', ok));
+  tr := (fn_step_trial_start(p, 'classify', a, '[{"provider":"zz21_p","model":"tiny"}]', 5, 0.05)->>'trial_id')::uuid;
+  r := fn_claim_step_trials();
+  ok := r->>'count' = '2';
+  PERFORM fn_complete_step_trial((r->'calls'->0->>'call_id')::uuid, 200, good);
+  ok := ok AND fn_claim_step_trials()->>'count' = '0';
+  ok := ok AND (SELECT status = 'running' FROM step_trials WHERE trial_id = tr);
+  PERFORM fn_complete_step_trial((r->'calls'->1->>'call_id')::uuid, 200, good);
+  ok := ok AND fn_claim_step_trials()->>'count' = '0';
+  ok := ok AND (SELECT status = 'budget' FROM step_trials WHERE trial_id = tr) AND (step_trial_json(tr)->>'spent_usd')::numeric = 0.04;
+  v := v || jsonb_build_array(jsonb_build_object('name', 'a_trial_never_goes_over_its_budget', 'ok', ok));
+  tr := (fn_step_trial_start(p, 'classify', a, '[{"provider":"zz21_p","model":"tiny"}]', 5)->>'trial_id')::uuid;
+  r := fn_claim_step_trials();
+  UPDATE step_trial_answers SET updated_at = now() - interval '2 minutes' WHERE answer_id = (r->'calls'->0->>'call_id')::uuid;
+  PERFORM fn_claim_step_trials();
+  ok := (SELECT status = 'queued' AND cost_usd > 0 AND not_before > now() FROM step_trial_answers WHERE answer_id = (r->'calls'->0->>'call_id')::uuid);
+  PERFORM fn_complete_step_trial((r->'calls'->0->>'call_id')::uuid, 200, bad); -- too late
+  PERFORM fn_complete_step_trial((r->'calls'->1->>'call_id')::uuid, 503, 'busy');
+  ok := ok AND (SELECT status = 'queued' FROM step_trial_answers WHERE answer_id = (r->'calls'->1->>'call_id')::uuid) AND (SELECT status = 'running' FROM step_trials WHERE trial_id = tr);
+  PERFORM fn_step_trial_stop(tr);
+  ok := ok AND NOT EXISTS (SELECT 1 FROM step_trial_answers WHERE trial_id = tr AND status = 'queued');
+  v := v || jsonb_build_array(jsonb_build_object('name', 'a_lost_trial_call_is_asked_again', 'ok', ok));
+
+  -- A check function in place of right answers: in a trial, and at work.
+  f := (fn_create_function('zz21_check', 'checks', 'plpgsql', '{}'::jsonb, 'BEGIN RETURN ''{"pass":true}''; END;')->>'function_id')::uuid;
+  UPDATE functions SET build_status = 'built' WHERE function_id = f;
+  PERFORM fn_set_procedure_step(p, 'classify', 'Classify well.', fmt, 6, NULL, f);
+  UPDATE procedure_steps SET assigned = '{"provider":"zz21_p","model":"mid"}' WHERE procedure_id = p;
+  UPDATE procedure_calls SET status = 'in_flight' WHERE call_id = call;
+  PERFORM fn_suspend_procedure_call(call, '{"step":"classify","input":"checked"}');
+  UPDATE outbound_calls SET status = 'in_flight' WHERE task_id = t AND status = 'queued' RETURNING call_id INTO w;
+  PERFORM fn_complete_outbound(w, 200, bad);
+  SELECT e INTO c FROM jsonb_array_elements(claim_step_checks(4)) e WHERE e->'args'->>'input' = 'checked';
+  ok := c->'args'->'answer' = '{"kind":"b"}' AND (SELECT status = 'waiting' FROM procedure_calls WHERE call_id = call) AND sweep_infer(0) >= 0
+    AND NOT EXISTS (SELECT 1 FROM outbound_calls WHERE task_id = t AND status = 'queued');
+  PERFORM fn_complete_work_check(c->'ref', '{"pass":false,"reason":"not b"}', NULL);
+  ok := ok AND (SELECT outcome = 'failure' FROM outbound_calls WHERE call_id = w) AND (SELECT request_body->>'model' = 'big' FROM outbound_calls WHERE task_id = t AND status = 'queued');
+  UPDATE outbound_calls SET status = 'in_flight' WHERE task_id = t AND status = 'queued' RETURNING call_id INTO w;
+  PERFORM fn_complete_outbound(w, 200, good);
+  SELECT e INTO c FROM jsonb_array_elements(claim_step_checks(4)) e WHERE e->'args'->>'input' = 'checked';
+  PERFORM fn_complete_work_check(c->'ref', NULL, 'division by zero');
+  ok := ok AND (SELECT status = 'answered' AND answer = '{"kind":"a"}' FROM procedure_waits WHERE call_id = call AND input = '"checked"')
+    AND (SELECT status = 'queued' FROM procedure_calls WHERE call_id = call);
+  v := v || jsonb_build_array(jsonb_build_object('name', 'a_check_function_stops_a_wrong_answer_before_the_run_goes_on', 'ok', COALESCE(ok, false)));
+  tr := (fn_step_trial_start(p, 'classify', a, '[{"provider":"zz21_p","model":"tiny"}]', 7)->>'trial_id')::uuid;
+  r := fn_claim_step_trials();
+  PERFORM fn_complete_step_trial((r->'calls'->0->>'call_id')::uuid, 200, good);
+  SELECT e INTO c FROM jsonb_array_elements(claim_step_checks(4)) e WHERE e->'ref' ? 'answer_id';
+  ok := c->'args'->'answer' = '{"kind":"a"}' AND c->'args' ? 'expected' AND c->>'sql_ident' LIKE 'fn_%';
+  PERFORM fn_complete_work_check(c->'ref', '{"pass":true}', NULL);
+  ok := ok AND step_trial_json(tr)->'models'->0->>'right' = '1';
+  v := v || jsonb_build_array(jsonb_build_object('name', 'a_trial_uses_the_steps_check_function', 'ok', COALESCE(ok, false)));
+  PERFORM fn_delete_procedure_step(p, 'classify');
+  ok := NOT EXISTS (SELECT 1 FROM step_cases WHERE procedure_id = p) AND NOT EXISTS (SELECT 1 FROM step_trials WHERE procedure_id = p);
+  v := v || jsonb_build_array(jsonb_build_object('name', 'a_deleted_step_takes_its_cases_and_trials_along', 'ok', ok));
+  RETURN v;
+EXCEPTION WHEN OTHERS THEN
+  GET STACKED DIAGNOSTICS v_err = PG_EXCEPTION_CONTEXT;
+  RETURN v || jsonb_build_array(jsonb_build_object('name', 'step_trial_cases_ran', 'ok', false, 'error', SQLERRM, 'at', left(v_err, 600)));
+END;
+$fn$;
+
 -- Kinds of work (sql/work_kinds.sql).
 CREATE OR REPLACE FUNCTION allgres_private.work_selftest_cases()
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = allgres_private, allgres_public, pg_temp AS $fn$
@@ -9109,15 +9306,15 @@ BEGIN
   ok := (SELECT work_verdict(w) FROM work_results w WHERE task_id = t) = 'checking';
   r := fn_claim_work_checks(4);
   ok := ok AND jsonb_array_length(r->'checks') = 1 AND r->'checks'->0->'args'->>'answer' = '1011' AND r->'checks'->0->'args'->>'goal' = 'Daily sales';
-  PERFORM fn_complete_work_check(k, t, '{"pass":false,"reason":"the sum is 1012"}', NULL);
+  PERFORM fn_complete_work_check(jsonb_build_object('kind_id', k, 'task_id', t), '{"pass":false,"reason":"the sum is 1012"}', NULL);
   ok := ok AND (SELECT work_verdict(w) = 'fail' AND check_reason = 'the sum is 1012' FROM work_results w WHERE task_id = t);
   v := v || jsonb_build_array(jsonb_build_object('name', 'a_check_function_judges_new_runs', 'ok', ok));
   -- A check that breaks says nothing about the work.
   UPDATE work_results SET check_status = 'in_flight' WHERE task_id = t;
-  PERFORM fn_complete_work_check(k, t, NULL, 'division by zero');
+  PERFORM fn_complete_work_check(jsonb_build_object('kind_id', k, 'task_id', t), NULL, 'division by zero');
   ok := (SELECT work_verdict(w) FROM work_results w WHERE task_id = t) = 'unknown';
   UPDATE work_results SET check_status = 'in_flight' WHERE task_id = t;
-  PERFORM fn_complete_work_check(k, t, '{"pass":"yes"}', NULL);
+  PERFORM fn_complete_work_check(jsonb_build_object('kind_id', k, 'task_id', t), '{"pass":"yes"}', NULL);
   ok := ok AND (SELECT work_verdict(w) FROM work_results w WHERE task_id = t) = 'unknown'
     AND (work_kind_json(k)->>'passed')::int = 0 AND (work_kind_json(k)->>'failed')::int = 0;
   v := v || jsonb_build_array(jsonb_build_object('name', 'a_check_that_cannot_tell_is_neither_right_nor_wrong', 'ok', ok));

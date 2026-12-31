@@ -263,6 +263,37 @@ fn submit_decision_ask_result(call_id: &str, status: i32, body: &str) {
     });
 }
 
+/// Questions of a trial of models for a procedure's step (sql/step_trials.sql).
+fn claim_step_trial_jobs() -> Value {
+    BackgroundWorker::transaction(|| {
+        if !drop_privileges() {
+            return json!({ "count": 0, "calls": [] });
+        }
+        Spi::get_one::<JsonB>("SELECT allgres_public.fn_claim_step_trials()")
+            .ok()
+            .flatten()
+            .map(|j| j.0)
+            .unwrap_or_else(|| json!({ "count": 0, "calls": [] }))
+    })
+}
+
+/// A failed privilege drop leaves the row in flight; a later claim asks again.
+fn submit_step_trial_result(call_id: &str, status: i32, body: &str) {
+    let body = truncate_utf8(&body.replace('\0', ""), MAX_RESPONSE_BYTES).to_string();
+    BackgroundWorker::transaction(|| {
+        if !drop_privileges() {
+            pgrx::warning!("Allgres: skipping fn_complete_step_trial for {} -- privilege drop failed", call_id);
+            return;
+        }
+        if let Err(e) = Spi::run_with_args(
+            "SELECT allgres_public.fn_complete_step_trial($1::uuid, $2, $3)",
+            &[call_id.into(), status.into(), body.as_str().into()],
+        ) {
+            pgrx::warning!("Allgres: fn_complete_step_trial failed for {}: {}", call_id, e);
+        }
+    });
+}
+
 fn submit_http_result(call_id: &str, status: i32, body: &str) {
     // Postgres text cannot hold NUL; this is sanitisation, not escaping.
     let body = truncate_utf8(&body.replace('\0', ""), MAX_RESPONSE_BYTES).to_string();
@@ -493,6 +524,7 @@ pub extern "C-unwind" fn allgres_runtime_main(_arg: pg_sys::Datum) {
                         OutboundQueue::McpProbe => submit_mcp_probe_result(&r.call_id, r.status, &r.body),
                         OutboundQueue::McpOauth => submit_mcp_oauth_result(&r.call_id, r.status, &r.body),
                         OutboundQueue::DecisionAsk => submit_decision_ask_result(&r.call_id, r.status, &r.body),
+                        OutboundQueue::StepTrial => submit_step_trial_result(&r.call_id, r.status, &r.body),
                     }
                 }
                 Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => break,
@@ -673,6 +705,26 @@ pub extern "C-unwind" fn allgres_runtime_main(_arg: pg_sys::Datum) {
                         continue;
                     }
                     let job = OutboundJob { call_id: id.to_string(), queue: OutboundQueue::DecisionAsk, call: call.clone() };
+                    if jobs.send(job).is_err() {
+                        break;
+                    }
+                    in_flight += 1;
+                    queued += 1;
+                }
+            }
+        }
+
+        // 3h. Trials of models for a step. Last, and only when at least half of
+        // the pool is free: a trial must not hold up real work.
+        if ready && in_flight < HTTP_THREADS / 2 {
+            let claimed = claim_step_trial_jobs();
+            if let Some(calls) = claimed.get("calls").and_then(Value::as_array) {
+                for call in calls {
+                    let Some(id) = call.get("call_id").and_then(Value::as_str) else { continue };
+                    if !valid_uuid(id) {
+                        continue;
+                    }
+                    let job = OutboundJob { call_id: id.to_string(), queue: OutboundQueue::StepTrial, call: call.clone() };
                     if jobs.send(job).is_err() {
                         break;
                     }

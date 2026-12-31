@@ -183,8 +183,9 @@ procedure's editor (or `procedures.steps.save` / `fn_set_procedure_step`):
 |---|---|
 | Instructions | What to do with the input. The input itself is passed as data, not as instructions. |
 | Answer format | Blank for any text; `{"type":"text","one_of":["yes","no"],"max_length":80}`; or `{"type":"object","fields":{"category":{"type":"string","one_of":["bug","question"]},"note":{"type":"string","optional":true}}}`. Field types: string, number, boolean, array, object. |
+| Check function | Optional: a PL/pgSQL function that judges each answer before the run goes on. See below. |
 | Different inputs in one run | 4 unless changed: the first, and three more if the data changed while the run waited. Raise it for a step inside a loop. One run asks models at most 100 times. |
-| Model | Its own provider and model, if set; else the procedure's model override; else the model the task runs on. |
+| Model | The cheaper model a trial found, if any (below); else its own provider and model, if set; else the procedure's model override; else the model the task runs on. |
 
 `fn_infer` always returns `jsonb`; a text answer is a JSON string, so read it
 with `v #>> '{}'`. An answer that does not fit the format is asked again with
@@ -211,6 +212,54 @@ with the step's name), count toward the budget of the schedule that started the
 work, and are added up per step in the editor. A person's approval of a run
 covers its steps as they were: changing one asks again. Steps belong to the
 procedure the agent runs; a procedure called from inside it uses that one's.
+
+#### Checking a step's answer
+
+The check function gets `{"step", "input", "answer", "expected"}` in `p_args`
+and returns `{"pass": true, "reason": "..."}`. `expected` is the right answer
+when a person gave one (in a trial), else null. It runs as the agent that runs
+the procedure, read-only, for at most 5 seconds. A refused answer is asked again
+with the reason, within the same three attempts. A check that breaks or cannot
+tell stops nothing: the run goes on with the answer.
+
+#### A cheaper model for a step
+
+**Cheaper model** beside a step (in the procedure's editor, or in the
+[kind of work](work-kinds.md) of a schedule that runs the procedure) opens its
+page.
+
+1. **Cases.** Each answered step leaves its input and answer there. Mark them
+   right or wrong, with the right answer, or add your own. A case can be used
+   when its right answer is known, or when the step has a check function. The
+   newest 200 unjudged ones are kept; deleting a run deletes its cases.
+2. **Start.** Choose the models, the number of cases (30 unless changed, at
+   least 5) and the budget ($1 unless changed). **No other model is asked before
+   this.** The inputs of the cases then go to the providers of these models. A
+   model needs a price, must be allowed for the agent, and must be cheaper than
+   the original one for this step's usual number of tokens.
+3. **The trial.** The original model answers first. If it gets a case wrong, the
+   trial ends: the right answers or the instructions are in doubt. Then the others
+   follow, from the cheapest up. One wrong answer ends a model's turn, and the first
+   to get every case right is assigned to the step. Home says when it is over.
+
+An answer is right when it fits the format and the check function passes it;
+without one, when it equals the right answer (every field of the format, for an
+object). Free text is never written the same way twice, so such a step needs a
+check function.
+
+At work, an assigned model gets one answer. If it does not fit or does not pass,
+the **original** model answers that step; the steps before it are not asked
+again. Models between the two were never proven, so they are not used. An agent
+that may not use the assigned model, or a model that is switched off, also means
+the original one.
+
+**Go back to the original model** undoes the assignment. So does any change of
+the step's instructions, format, check function or model, which also stops a
+running trial. Trial calls are at most two at a time, are not part of any run,
+schedule budget or statistic, and go on after a restart.
+
+30 right out of 30 means a model is right at least 9 times in 10 (95%
+confidence); 5 out of 5 only says at least 55%.
 
 ### Handing over: `{"fallback": true}`
 

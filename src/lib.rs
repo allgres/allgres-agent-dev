@@ -174,7 +174,9 @@ extension_sql_file!("../sql/procedure_infer.sql", name = "procedure_infer", requ
 extension_sql_file!("../sql/procedure_schedules.sql", name = "procedure_schedules", requires = ["procedure_infer"]);
 // Kinds of work: verdicts on finished runs, and what the runs look like (A1).
 extension_sql_file!("../sql/work_kinds.sql", name = "work_kinds", requires = ["procedure_schedules"]);
-extension_sql_file!("../sql/selftest.sql", requires = ["work_kinds"]);
+// Cases, trials and the cheaper model of a procedure's model step (A3).
+extension_sql_file!("../sql/step_trials.sql", name = "step_trials", requires = ["work_kinds"]);
+extension_sql_file!("../sql/selftest.sql", requires = ["step_trials"]);
 extension_sql_file!("../sql/grants_and_facade.sql", requires = ["selftest"], finalize);
 
 #[pg_schema]

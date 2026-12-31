@@ -171,22 +171,31 @@ BEGIN
       CONTINUE;
     END IF;
     UPDATE work_results SET check_status = 'in_flight', check_at = now() WHERE kind_id = r.kind_id AND task_id = r.task_id;
-    v_out := v_out || jsonb_build_object('kind_id', r.kind_id, 'task_id', r.task_id, 'sql_ident', r.sql_ident, 'pg_role', r.pg_role,
+    v_out := v_out || jsonb_build_object('ref', jsonb_build_object('kind_id', r.kind_id, 'task_id', r.task_id), 'sql_ident', r.sql_ident, 'pg_role', r.pg_role,
       'args', jsonb_build_object('goal', r.input->>'goal', 'answer', r.output->>'answer', 'result', r.output->'result', 'finished_at', r.finished_at));
   END LOOP;
-  RETURN jsonb_build_object('checks', v_out);
+  RETURN jsonb_build_object('checks', v_out || claim_step_checks(p_limit));
 END;
 $fn$;
 
-CREATE FUNCTION allgres_public.fn_complete_work_check(p_kind uuid, p_task uuid, p_result jsonb, p_error text)
+-- p_ref: which check this was, as fn_claim_work_checks gave it: a finished run,
+-- a model step's answer in a running procedure, or one answer of a trial.
+CREATE FUNCTION allgres_public.fn_complete_work_check(p_ref jsonb, p_result jsonb, p_error text)
 RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = allgres_private, pg_temp AS $fn$
-DECLARE v_told boolean := p_error IS NULL AND jsonb_typeof(p_result->'pass') = 'boolean';
+DECLARE
+  v_told boolean := p_error IS NULL AND jsonb_typeof(p_result->'pass') = 'boolean';
+  v_pass boolean := CASE WHEN v_told THEN (p_result->>'pass')::boolean END;
+  v_reason text := left(CASE WHEN v_told THEN p_result->>'reason'
+    ELSE COALESCE(p_error, 'the function did not return {"pass": true or false}') END, 1000);
 BEGIN
-  UPDATE work_results SET check_status = 'done', check_at = now(),
-    check_pass = CASE WHEN v_told THEN (p_result->>'pass')::boolean END,
-    check_reason = left(CASE WHEN v_told THEN p_result->>'reason'
-      ELSE COALESCE(p_error, 'the function did not return {"pass": true or false}') END, 1000)
-  WHERE kind_id = p_kind AND task_id = p_task AND check_status = 'in_flight';
+  IF p_ref ? 'wait_id' THEN
+    PERFORM complete_infer_check((p_ref->>'wait_id')::uuid, v_pass, v_reason);
+  ELSIF p_ref ? 'answer_id' THEN
+    PERFORM complete_trial_check((p_ref->>'answer_id')::uuid, v_pass, v_reason);
+  ELSE
+    UPDATE work_results SET check_status = 'done', check_at = now(), check_pass = v_pass, check_reason = v_reason
+    WHERE kind_id = (p_ref->>'kind_id')::uuid AND task_id = (p_ref->>'task_id')::uuid AND check_status = 'in_flight';
+  END IF;
 END;
 $fn$;
 
@@ -343,11 +352,14 @@ $fn$;
 
 CREATE FUNCTION allgres_public.fn_work_get(p_kind uuid)
 RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = allgres_private, pg_temp AS $fn$
+DECLARE v_procedure uuid := (SELECT s.procedure_id FROM schedules s JOIN work_kinds k USING (schedule_id) WHERE k.kind_id = p_kind);
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM work_kinds WHERE kind_id = p_kind) THEN
     RAISE EXCEPTION 'kind of work not found' USING ERRCODE = 'P0001';
   END IF;
-  RETURN jsonb_build_object('ok', true, 'kind', work_kind_json(p_kind), 'shape', work_shape(p_kind), 'results', COALESCE((
+  RETURN jsonb_build_object('ok', true, 'kind', work_kind_json(p_kind), 'shape', work_shape(p_kind),
+    -- The model steps of the procedure its schedule runs.
+    'procedure_id', v_procedure, 'steps', CASE WHEN v_procedure IS NOT NULL THEN procedure_steps_json(v_procedure) END, 'results', COALESCE((
     SELECT jsonb_agg(jsonb_build_object('task_id', w.task_id, 'session_id', t.session_id, 'finished_at', w.finished_at,
       'verdict', work_verdict(w), 'goal', left(t.input->>'goal', 2000), 'answer', left(t.output->>'answer', 4000), 'error', t.error,
       'format_issue', w.format_issue, 'check_status', w.check_status, 'check_pass', w.check_pass, 'check_reason', w.check_reason,
