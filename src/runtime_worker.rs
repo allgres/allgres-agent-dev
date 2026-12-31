@@ -127,6 +127,10 @@ fn dispatch_and_claim(limit: usize) -> Value {
         ) {
             pgrx::warning!("Allgres: fn_watchdog failed: {}", e);
         }
+        // Before dispatch, so a task a schedule creates now starts in this tick.
+        if let Err(e) = Spi::get_one::<JsonB>("SELECT allgres_public.fn_run_schedules()") {
+            pgrx::warning!("Allgres: fn_run_schedules failed: {}", e);
+        }
         if let Err(e) = Spi::get_one::<JsonB>("SELECT allgres_public.fn_dispatch_tasks()") {
             pgrx::warning!("Allgres: fn_dispatch_tasks failed: {}", e);
         }
