@@ -250,3 +250,22 @@ test('a model step added to a procedure is asked, answered and counted', async (
   await open();
   await expect(page.locator('#pcSteps')).toContainText('Calls: 1');
 });
+
+test('a new chat is not covered by a room that finishes loading late', async ({ page }) => {
+  const S = Date.now().toString(36);
+  await login(page, 'ui_admin', 'ui-admin-password');
+  await seed(page);
+  need(await api(page, { action: 'rooms.create', name: 'fx-late-room' + S }));
+  await go(page, 'Chat');
+  await expect(page.locator('#convList .convItem', { hasText: 'fx-late-room' + S })).toBeVisible();
+  await page.route('**/api/v1/rpc', async route => {
+    if (route.request().postDataJSON().action === 'rooms.get') await new Promise(r => setTimeout(r, 2000));
+    return route.continue();
+  });
+  await page.locator('#convList .convItem', { hasText: 'fx-late-room' + S }).click();
+  await page.locator('#convNew').click();
+  await expect(page.locator('#convInput')).toBeVisible();
+  await page.waitForTimeout(3000);
+  await expect(page.locator('#convInput')).toBeVisible();
+  await page.unroute('**/api/v1/rpc');
+});
