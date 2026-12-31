@@ -306,5 +306,5 @@ test('a new chat is not covered by a room that finishes loading late', async ({ 
   await expect(page.locator('#convInput')).toBeVisible();
   await page.waitForTimeout(3000);
   await expect(page.locator('#convInput')).toBeVisible();
-  await page.unroute('**/api/v1/rpc');
+  await page.unrouteAll({ behavior: 'wait' });
 });
