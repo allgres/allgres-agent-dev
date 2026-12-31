@@ -36,6 +36,11 @@ BEGIN
   SELECT * INTO STRICT c FROM allgres_private.outbound_calls WHERE call_id = p_call_id FOR UPDATE;
   UPDATE allgres_private.outbound_calls SET status = 'lost', error = p_reason, updated_at = now()
   WHERE call_id = p_call_id;
+  -- A model being tried only read, so there is nothing to ask a person.
+  IF allgres_private.is_model_trial(c.task_id) THEN
+    PERFORM allgres_private.finish_trial_task(c.task_id, NULL, 'skipped', 'an outside read did not answer');
+    RETURN;
+  END IF;
   UPDATE allgres_private.tasks SET status = 'waiting_human', updated_at = now()
   WHERE task_id = c.task_id AND status = 'running';
   IF FOUND THEN
@@ -296,6 +301,16 @@ BEGIN
   IF v_point IS NOT NULL THEN v_requires := true; END IF;
   IF EXISTS (SELECT 1 FROM jsonb_array_elements(v_rules) r WHERE r->>'decision' = 'deny') THEN
     v_reason := 'execution_denied';
+  END IF;
+  -- A model being tried may only read, whatever its agent may do: the last check
+  -- before anything is sent or run (fn_submit_result refuses it first).
+  IF v_reason IS NULL AND allgres_private.is_model_trial(t.task_id) THEN
+    IF v_requires THEN v_reason := 'trial: it needs a person''s approval';
+    ELSIF p_queue = 'procedure_calls' AND NOT pr.read_only THEN v_reason := 'trial: ' || allgres_private.trial_refuses('run_procedure', pr.name);
+    ELSIF p_queue = 'outbound_calls' AND q->>'kind' = 'mcp' THEN v_reason := 'trial: ' || allgres_private.trial_refuses('call_function', f.name);
+    ELSIF p_queue = 'outbound_calls' AND q->>'kind' = 'function' AND COALESCE(q->>'method', 'GET') <> 'GET' THEN
+      v_reason := format('trial: "%s" sends %s, which may write', v_resource, q->>'method');
+    END IF;
   END IF;
   IF v_reason IS NOT NULL THEN
     EXECUTE format('UPDATE allgres_private.%I SET status = ''lost'', updated_at = now() WHERE call_id = $1', p_queue)

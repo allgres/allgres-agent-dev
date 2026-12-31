@@ -271,6 +271,7 @@ DECLARE
   v_hash text;
   v_id uuid;
   v_old_hash text;
+  v_old_lifecycle text;
   v_has_embedding boolean;
 BEGIN
   v_document := concat_ws(E'\n',
@@ -279,7 +280,7 @@ BEGIN
     'metadata: ' || COALESCE(p_metadata,'{}'::jsonb)::text
   );
   v_hash := md5(v_document);
-  SELECT capability_id, content_hash, embedding IS NOT NULL INTO v_id, v_old_hash, v_has_embedding
+  SELECT capability_id, content_hash, lifecycle, embedding IS NOT NULL INTO v_id, v_old_hash, v_old_lifecycle, v_has_embedding
   FROM allgres_private.capability_index
   WHERE capability_type = p_type AND source_id = p_source_id FOR UPDATE;
 
@@ -288,7 +289,9 @@ BEGIN
       (capability_type, source_id, name, description, search_document, metadata, lifecycle, content_hash)
     VALUES (p_type,p_source_id,p_name,p_description,v_document,COALESCE(p_metadata,'{}'::jsonb),p_lifecycle,v_hash)
     RETURNING capability_id INTO v_id;
-  ELSE
+  -- One change re-reads every capability: a row that says the same is not
+  -- written again. The hash covers its name, description and metadata.
+  ELSIF v_old_hash IS DISTINCT FROM v_hash OR v_old_lifecycle IS DISTINCT FROM p_lifecycle THEN
     UPDATE allgres_private.capability_index SET
       name=p_name, description=p_description, search_document=v_document,
       metadata=COALESCE(p_metadata,'{}'::jsonb), lifecycle=p_lifecycle,

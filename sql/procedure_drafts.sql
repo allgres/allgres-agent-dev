@@ -96,12 +96,12 @@ $fn$;
 -- another schedule of the same agent must not undo this one.
 CREATE FUNCTION allgres_private.draft_basis(p_kind uuid)
 RETURNS jsonb LANGUAGE sql STABLE SET search_path = allgres_private, pg_temp AS $fn$
-  SELECT jsonb_build_object('goal', md5(s.goal), 'agent', s.agent_id,
-    'instructions', (SELECT md5(system_prompt) FROM policies WHERE agent_id = s.agent_id),
-    'permissions', (SELECT md5(string_agg(resource_type || ':' || resource_ref, E'\n' ORDER BY resource_type, resource_ref)) FROM permissions WHERE agent_id = s.agent_id
+  SELECT jsonb_build_object('goal', md5(s.goal), 'agent', a.id,
+    'instructions', (SELECT md5(system_prompt) FROM policies WHERE agent_id = a.id),
+    'permissions', (SELECT md5(string_agg(resource_type || ':' || resource_ref, E'\n' ORDER BY resource_type, resource_ref)) FROM permissions WHERE agent_id = a.id
       AND NOT (resource_type = 'procedure' AND resource_ref IN (SELECT p.name FROM procedures p JOIN procedure_drafts USING (procedure_id)))),
     'criteria', md5(jsonb_build_array(k.answer_format, k.check_function_id, (SELECT body FROM functions WHERE function_id = k.check_function_id))::text))
-  FROM work_kinds k JOIN schedules s USING (schedule_id) WHERE k.kind_id = p_kind
+  FROM work_kinds k LEFT JOIN schedules s USING (schedule_id) CROSS JOIN LATERAL (SELECT COALESCE(k.agent_id, s.agent_id) AS id) a WHERE k.kind_id = p_kind
 $fn$;
 
 -- The parts that changed since the approval, while the schedule still has the
@@ -464,6 +464,15 @@ RETURNS void LANGUAGE sql SET search_path = allgres_private, pg_temp AS $fn$
   ON CONFLICT DO NOTHING
 $fn$;
 
+CREATE FUNCTION allgres_private.same_answer(p_want text, p_got text)
+RETURNS boolean LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $fn$
+BEGIN
+  IF btrim(regexp_replace(p_want, '\s+', ' ', 'g')) = btrim(regexp_replace(p_got, '\s+', ' ', 'g')) THEN RETURN true; END IF;
+  RETURN COALESCE(p_want::jsonb = p_got::jsonb, false);
+EXCEPTION WHEN data_exception OR syntax_error THEN RETURN false;
+END;
+$fn$;
+
 -- The answer against the agent's (or the right one a person gave): the same
 -- text but for spaces, or the same JSON. Different words can still be right.
 CREATE FUNCTION allgres_private.compare_draft_run(p_run uuid)
@@ -474,10 +483,7 @@ BEGIN
   INTO v_want, v_got, v_judged_wrong
   FROM procedure_draft_runs r JOIN procedure_drafts d USING (draft_id) JOIN tasks t ON t.task_id = r.task_id
   JOIN work_results w ON w.kind_id = d.kind_id AND w.task_id = r.task_id WHERE r.run_id = p_run;
-  v_same := btrim(regexp_replace(v_want, '\s+', ' ', 'g')) = btrim(regexp_replace(v_got, '\s+', ' ', 'g'));
-  IF NOT v_same THEN
-    BEGIN v_same := v_want::jsonb = v_got::jsonb; EXCEPTION WHEN data_exception OR syntax_error THEN NULL; END;
-  END IF;
+  v_same := same_answer(v_want, v_got);
   UPDATE procedure_draft_runs SET status = 'done', updated_at = now(), outcome = CASE WHEN v_same THEN 'right' ELSE 'open' END,
     reason = CASE WHEN v_same THEN NULL WHEN v_judged_wrong THEN 'different from the right answer' ELSE 'different from the agent''s answer' END WHERE run_id = p_run;
 END;

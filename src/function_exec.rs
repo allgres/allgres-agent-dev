@@ -9,7 +9,10 @@
 
 use crate::rpc::valid_uuid;
 use crate::runtime_worker::drop_privileges;
-use crate::sandbox::{PG_STATEMENT_TIMEOUT_ID, run_in_subtransaction, valid_pg_role};
+use crate::sandbox::{
+    PG_STATEMENT_TIMEOUT_ID, error_text, run_in_subtransaction, run_in_subtransaction_or,
+    valid_pg_role,
+};
 use crate::{SQL_CLAIM_LIMIT, SQL_STATEMENT_TIMEOUT_MS};
 use pgrx::JsonB;
 use pgrx::bgworkers::BackgroundWorker;
@@ -232,12 +235,14 @@ pub(crate) fn claim_function_call_jobs(limit: i32) -> Value {
 /// sandboxed artifact, so this just calls it with the agent's own args.
 ///
 /// `call_id` is `None` for a check of a finished run (sql/work_kinds.sql),
-/// which belongs to no running task: it may only read.
+/// which belongs to no running task. `read_only`: that, and a call of a model
+/// that is only being tried (sql/work_trials.sql).
 fn run_function_call(
     call_id: Option<&str>,
     sql_ident: &str,
     args: &Value,
     pg_role: Option<&str>,
+    read_only: bool,
 ) -> Result<Value, String> {
     if !valid_sql_ident(sql_ident, "fn_") {
         return Err("invalid sql_ident".to_string());
@@ -246,7 +251,7 @@ fn run_function_call(
     let sql = format!("SELECT allgres_functions.{sql_ident}($1::jsonb)");
     let args = args.clone();
     BackgroundWorker::transaction(|| {
-        run_in_subtransaction(|| {
+        run_in_subtransaction_or(|| {
             let dropped = drop_privileges()
                 && match call_id {
                     Some(id) => Spi::run_with_args(
@@ -254,8 +259,10 @@ fn run_function_call(
                         &[id.into()],
                     )
                     .is_ok(),
-                    None => Spi::run("SET LOCAL transaction_read_only = on").is_ok(),
+                    None => true,
                 }
+                // PostgreSQL lets no code inside turn this off again.
+                && (!read_only || Spi::run("SET LOCAL transaction_read_only = on").is_ok())
                 && Spi::run(&format!("SET LOCAL ROLE {role}")).is_ok()
                 && Spi::run("SET LOCAL search_path = pg_temp").is_ok()
                 && Spi::run(&format!(
@@ -282,7 +289,7 @@ fn run_function_call(
                 disable_timeout(PG_STATEMENT_TIMEOUT_ID, false);
             }
             r
-        })
+        }, error_text)
     })
 }
 
@@ -338,7 +345,13 @@ pub(crate) fn pump_function_calls() -> usize {
         }
         let args = call.get("args").cloned().unwrap_or_else(|| json!({}));
         let pg_role = call.get("pg_role").and_then(Value::as_str);
-        let outcome = run_function_call(Some(call_id), sql_ident, &args, pg_role);
+        let outcome = run_function_call(
+            Some(call_id),
+            sql_ident,
+            &args,
+            pg_role,
+            call.get("read_only") == Some(&Value::Bool(true)),
+        );
         submit_function_call_result(call_id, outcome);
         n += 1;
     }
@@ -370,7 +383,7 @@ pub(crate) fn pump_work_checks() -> usize {
             continue;
         };
         let args = check.get("args").cloned().unwrap_or_else(|| json!({}));
-        let (result, error) = match run_function_call(None, sql_ident, &args, text("pg_role")) {
+        let (result, error) = match run_function_call(None, sql_ident, &args, text("pg_role"), true) {
             Ok(v) => (Some(JsonB(v)), None),
             Err(e) => (None, Some(e)),
         };

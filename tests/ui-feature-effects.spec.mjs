@@ -571,3 +571,80 @@ test('a schedule\'s work is turned into a procedure: written by the creator, tri
   await page.locator('#savePc').click();
   await expect.poll(async () => (await proc()).read_only).toBe(false);
 });
+
+test('an agent\'s work goes to the cheapest model that gets every run right, and back when a person says so', async ({ page }) => {
+  test.setTimeout(150000);
+  const S = Date.now().toString(36);
+  await login(page, 'ui_admin', 'ui-admin-password');
+  await seed(page);
+  const prov = 'fx_work' + S;
+  const provider_id = need(await api(page, { action: 'provider.create', name: prov, kind: 'openai_compat', base_url: baseURL + '/mock', allow_private_network: true })).provider_id;
+  for (const [model, price] of [['fw-large', 0.01], ['fw-medium', 0.002], ['fw-small', 0.001]]) {
+    need(await api(page, { action: 'models.registry_add', provider: prov, model }));
+    if (model !== 'fw-large') need(await api(page, { action: 'model_prices.set', provider_id, model, input_price_per_1k: price, output_price_per_1k: price }));
+  }
+  need(await api(page, { action: 'agents.create', name: 'fx_work' + S, system_prompt: 'Works.', llm_config: { provider: prov, model: 'fw-large' }, is_active: true }));
+  const agent = (await api(page, { action: 'agents.list' })).agents.find(x => x.name === 'fx_work' + S).agent_id;
+  const say = answer => JSON.stringify({ action: 'final_answer', answer });
+  const goal = 'Say how things are.\nMOCK_BY_MODEL: ' + JSON.stringify({ 'fw-large': say('all is well'), 'fw-medium': say('all is fine'), 'fw-small': [JSON.stringify({ action: 'remember', content: 'x' }), say('all is well')] });
+  const name = 'fx-work-' + S;
+  const sched = need(await api(page, { action: 'schedules.create', name, agent_id: agent, goal, interval_seconds: 86400 })).schedule_id;
+  const kind = need(await api(page, { action: 'work.save', name, agent_id: agent })).kind_id;
+  const get = async () => await api(page, { action: 'work.get', kind_id: kind });
+  const run = async () => { const s = need(await api(page, { action: 'schedules.run_now', schedule_id: sched })); return (await finished(page, s.session_id)).tasks[0]; };
+  for (let i = 0; i < 4; i++) await run();
+  await expect.poll(async () => (await get()).results.length, { timeout: 40000 }).toBe(5);
+
+  // It says what is missing first.
+  await go(page, 'Kinds of work');
+  await page.locator('#view tr', { hasText: name }).getByRole('button', { name: 'Open' }).click();
+  await expect(page.locator('#wmIssue')).toContainText('set a price');
+  need(await api(page, { action: 'model_prices.set', provider_id, model: 'fw-large', input_price_per_1k: 0.01, output_price_per_1k: 0.01 }));
+  await page.locator('#wkBack').click();
+  await page.locator('#view tr', { hasText: name }).getByRole('button', { name: 'Open' }).click();
+  await expect(page.locator('#stCases')).toHaveValue('30');
+  await page.locator('#stStart').click();
+  await expect(page.locator('#toast, .toast').first()).toContainText('Choose at least one model');
+  await page.locator('label', { hasText: prov + ' / fw-small' }).locator('.stCand').check();
+  await page.locator('label', { hasText: prov + ' / fw-medium' }).locator('.stCand').check();
+  await page.locator('#stCases').fill('5');
+  await page.locator('#stStart').click();
+  await expect(page.locator('#stTrial')).toHaveAttribute('data-status', 'running');
+
+  // The cheapest one wants to write: out. The next says it in other words, which a person judges.
+  await run();
+  const row = m => page.locator('#stTrial tr[data-model="' + m + '"]');
+  await expect(row('fw-small')).toContainText('wrong', { timeout: 20000 });
+  await run();
+  const open = page.locator('#wkModels [data-run]');
+  await expect(open).toHaveCount(1, { timeout: 20000 });
+  await expect(open).toContainText('all is fine');
+  await expect(open).toContainText('all is well');
+  await expect(page.locator('#stNow')).toHaveText('fw-large');
+  await open.getByRole('button', { name: 'Right', exact: true }).click();
+  await expect(row('fw-medium')).toContainText('1 of 5');
+  await go(page, 'Home');
+  for (let i = 0; i < 4; i++) await run();
+  await expect.poll(async () => (await get()).models.trials[0].open.length, { timeout: 40000 }).toBe(4);
+  await go(page, 'Home');
+  await expect(page.locator('[data-work-news="judge"]', { hasText: name })).toContainText('4 answers to judge');
+  await page.locator('.hmDraft[data-id="' + kind + '"]').click();
+  for (let left = 4; left > 0; left--) {
+    await expect(open).toHaveCount(left);
+    await open.first().getByRole('button', { name: 'Right', exact: true }).click();
+  }
+  await expect(page.locator('#stTrial')).toHaveAttribute('data-status', 'assigned', { timeout: 20000 });
+  await expect(page.locator('#stNow')).toHaveText('fw-medium');
+  expect((await run()).output.answer).toBe('all is fine');
+  await expect.poll(async () => (await get()).results[0].assigned).toBe('fw-medium');
+
+  // Changed instructions take it out of use, and Home says so. Then back for good.
+  need(await api(page, { action: 'agents.update', agent_id: agent, system_prompt: 'Works well.' }));
+  await go(page, 'Home');
+  await page.locator('[data-work-news="changed"]', { hasText: name }).getByRole('button').click();
+  await expect(page.locator('#wmChanged')).toContainText('instructions');
+  await expect(page.locator('#stNow')).toHaveText('fw-large');
+  await page.locator('#stUndo').click();
+  await expect(page.locator('#stUndo')).toHaveCount(0);
+  expect((await run()).output.answer).toBe('all is well');
+});

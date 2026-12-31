@@ -615,6 +615,7 @@ BEGIN
           FROM (SELECT k.kind_id, k.name, allgres_private.draft_state(d) AS state FROM allgres_private.procedure_drafts d JOIN allgres_private.work_kinds k USING (kind_id)
             WHERE d.status IN ('trying', 'failed', 'approved')) x WHERE state IN ('ready', 'judge', 'wrong', 'failed', 'budget', 'changed', 'differs')),
         'step_news', allgres_private.step_news(),
+        'work_news', allgres_private.work_news(),
         -- Procedures that leave three or more of their last 20 runs to the agent.
         'handing_over', (SELECT COALESCE(jsonb_agg(jsonb_build_object('kind_id', kind_id, 'name', name, 'count', h->'count', 'of', h->'of') ORDER BY name), '[]'::jsonb)
           FROM (SELECT k.kind_id, k.name, allgres_private.schedule_handovers(s.schedule_id) AS h FROM allgres_private.work_kinds k JOIN allgres_private.schedules s USING (schedule_id)
@@ -2600,6 +2601,27 @@ BEGIN
     WHEN 'work.draft_discard' THEN
       PERFORM allgres_private.require_admin_if_accounts_exist(p_request->>'session_token');
       RETURN allgres_public.fn_work_draft_discard((p_request->>'draft_id')::uuid, (SELECT user_id FROM allgres_private.session_user(p_request->>'session_token')));
+
+    WHEN 'work.trial_start' THEN
+      PERFORM allgres_private.require_admin_if_accounts_exist(p_request->>'session_token');
+      RETURN allgres_public.fn_work_trial_start((p_request->>'kind_id')::uuid, p_request->'models', NULLIF(p_request->>'cases', '')::int,
+        NULLIF(p_request->>'max_cost_usd', '')::numeric, (SELECT user_id FROM allgres_private.session_user(p_request->>'session_token')));
+
+    WHEN 'work.trial_stop' THEN
+      PERFORM allgres_private.require_admin_if_accounts_exist(p_request->>'session_token');
+      RETURN allgres_public.fn_work_trial_stop((p_request->>'trial_id')::uuid);
+
+    WHEN 'work.trial_judge' THEN
+      PERFORM allgres_private.require_admin_if_accounts_exist(p_request->>'session_token');
+      RETURN allgres_public.fn_work_trial_judge((p_request->>'run_id')::uuid, (p_request->>'correct')::boolean, (SELECT user_id FROM allgres_private.session_user(p_request->>'session_token')));
+
+    WHEN 'work.unassign' THEN
+      PERFORM allgres_private.require_admin_if_accounts_exist(p_request->>'session_token');
+      RETURN allgres_public.fn_work_unassign((p_request->>'kind_id')::uuid);
+
+    WHEN 'work.dismiss_models' THEN
+      PERFORM allgres_private.require_admin_if_accounts_exist(p_request->>'session_token');
+      RETURN allgres_public.fn_work_dismiss_models((p_request->>'kind_id')::uuid);
 
     WHEN 'schedules.create' THEN
       PERFORM allgres_private.require_admin_if_accounts_exist(p_request->>'session_token');

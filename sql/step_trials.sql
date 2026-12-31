@@ -116,6 +116,7 @@ DECLARE w procedure_waits%ROWTYPE; c procedure_calls%ROWTYPE; v_since int;
 BEGIN
   SELECT * INTO STRICT w FROM procedure_waits WHERE wait_id = p_wait;
   SELECT * INTO STRICT c FROM procedure_calls WHERE call_id = w.call_id;
+  IF is_model_trial(c.task_id) THEN RETURN; END IF;
   INSERT INTO step_cases AS s (procedure_id, step, task_id, agent_id, input, input_hash, answer)
   VALUES (c.procedure_id, w.step, c.task_id, c.agent_id, w.input, w.input_hash, p_answer)
   ON CONFLICT (procedure_id, step, input_hash) DO UPDATE SET answer = EXCLUDED.answer, task_id = EXCLUDED.task_id,
