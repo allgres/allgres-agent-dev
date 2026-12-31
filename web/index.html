@@ -2451,7 +2451,8 @@ function convStop(){
 // A person may pick a conversation (or start one) before the page has finished
 // loading its own list. What they picked wins: a list that arrives late, or the
 // page's own default choice, must not replace it.
-let convListSeq=0,convPicked=false;
+// The same holds for a new chat that is still being made when they pick another.
+let convListSeq=0,convPicked=false,convPickSeq=0;
 async function chatPage(){
   convStop();
   convPicked=false;
@@ -2482,11 +2483,12 @@ function renderConvList(){
     const sub=c.kind==='room'?`${tf('room · {0} members',esc(c.members))}${c.room_status==='closed'?' · '+tf('closed'):''}`:c.project?`${esc(c.project)} · ${esc(c.agent)}`:esc(c.agent);
     return `<button class="btn convItem ${c.conversation_id===state.convId?'primary':''}" data-id="${esc(c.conversation_id)}"><b class="convTitle">${esc(c.title||'New chat')}</b><span class="convSub">${sub}${c.busy?' · working…':''}</span></button>`;
   }).join('')||'<div class="muted">Nothing yet. Start a new chat.</div>';
-  el.querySelectorAll('.convItem').forEach(b=>b.onclick=()=>{convPicked=true;state.convId=b.dataset.id;showConv()});
+  el.querySelectorAll('.convItem').forEach(b=>b.onclick=()=>{convPicked=true;convPickSeq++;state.convId=b.dataset.id;showConv()});
 }
 async function newConv(opts){
   try{
-    const r=await rpc('conv.new',opts);
+    const my=++convPickSeq,r=await rpc('conv.new',opts);
+    if(my!==convPickSeq)return void await loadConvList();
     convPicked=true;state.convId=r.conversation_id;
     await loadConvList();
     await showConv();
@@ -2512,7 +2514,7 @@ async function newConvModal(){
     try{
       if(k==='room'){
         const r=await rpc('rooms.create',{name:$('#ncRoomName').value,purpose:$('#ncRoomPurpose').value});
-        closeModal();convPicked=true;state.convId=r.room_id;await loadConvList();await showConv();return;
+        closeModal();convPickSeq++;convPicked=true;state.convId=r.room_id;await loadConvList();await showConv();return;
       }
       // Read the choice before the dialog is closed: closing empties it.
       const opts=k==='project'?{project_id:$('#ncProject').value}:{agent_id:$('#ncAgent').value};

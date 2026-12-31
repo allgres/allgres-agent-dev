@@ -309,6 +309,32 @@ test('a new chat is not covered by a room that finishes loading late', async ({ 
   await page.unrouteAll({ behavior: 'wait' });
 });
 
+test('a conversation picked while a new chat is still being made stays', async ({ page }) => {
+  const S = Date.now().toString(36);
+  await login(page, 'ui_admin', 'ui-admin-password');
+  await seed(page);
+  const agent = await makeAgent(page, 'fx_pick' + S, 'Answers briefly.');
+  const old = need(await api(page, { action: 'conv.new', agent_id: agent })).conversation_id;
+  await go(page, 'Chat');
+  const item = page.locator(`#convList .convItem[data-id="${old}"]`);
+  await expect(item).toBeVisible();
+  await expect(page.locator('#convInput')).toBeVisible();
+  let made = false;
+  await page.route('**/api/v1/rpc', async route => {
+    if (route.request().postDataJSON().action !== 'conv.new') return route.continue();
+    await new Promise(r => setTimeout(r, 1500));
+    await route.continue();
+    made = true;
+  });
+  await page.locator('#convNew').click();
+  await item.click();
+  await expect.poll(() => made, { timeout: 10000 }).toBe(true);
+  await page.waitForTimeout(1500);
+  await expect(item).toHaveClass(/primary/);
+  await expect(page.locator('#convInput')).toHaveAttribute('placeholder', new RegExp('fx_pick' + S));
+  await page.unrouteAll({ behavior: 'wait' });
+});
+
 test('a schedule is registered as a kind of work, judged by a check and by a person, and its steps are read', async ({ page }) => {
   test.setTimeout(90000);
   const S = Date.now().toString(36);
