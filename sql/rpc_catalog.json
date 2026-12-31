@@ -991,7 +991,8 @@
   {
     "action": "provider.update",
     "guards": [
-      "require_admin_if_accounts_exist"
+      "require_admin_if_accounts_exist",
+      "session_user"
     ],
     "params": [
       "allow_private_network",
@@ -1011,7 +1012,8 @@
   {
     "action": "provider.create",
     "guards": [
-      "require_admin_if_accounts_exist"
+      "require_admin_if_accounts_exist",
+      "session_user"
     ],
     "params": [
       "allow_private_network",
@@ -1620,7 +1622,110 @@
       "content",
       "is_active",
       "procedure_id",
+      "read_only",
       "session_token"
+    ]
+  },
+  {
+    "action": "procedures.steps.save",
+    "guards": [
+      "require_admin_if_accounts_exist"
+    ],
+    "params": [
+      "answer_format",
+      "check_function_id",
+      "instructions",
+      "llm_config",
+      "max_inputs",
+      "procedure_id",
+      "session_token",
+      "step"
+    ]
+  },
+  {
+    "action": "procedures.steps.delete",
+    "guards": [
+      "require_admin_if_accounts_exist"
+    ],
+    "params": [
+      "procedure_id",
+      "session_token",
+      "step"
+    ]
+  },
+  {
+    "action": "procedures.steps.get",
+    "guards": [
+      "require_admin_if_accounts_exist"
+    ],
+    "params": [
+      "agent_id",
+      "procedure_id",
+      "session_token",
+      "step"
+    ]
+  },
+  {
+    "action": "procedures.steps.case_save",
+    "guards": [
+      "require_admin_if_accounts_exist",
+      "session_user"
+    ],
+    "params": [
+      "case_id",
+      "correct",
+      "expected",
+      "input",
+      "procedure_id",
+      "session_token",
+      "step"
+    ]
+  },
+  {
+    "action": "procedures.steps.case_delete",
+    "guards": [
+      "require_admin_if_accounts_exist"
+    ],
+    "params": [
+      "case_id",
+      "session_token"
+    ]
+  },
+  {
+    "action": "procedures.steps.trial_start",
+    "guards": [
+      "require_admin_if_accounts_exist",
+      "session_user"
+    ],
+    "params": [
+      "agent_id",
+      "cases",
+      "max_cost_usd",
+      "models",
+      "procedure_id",
+      "session_token",
+      "step"
+    ]
+  },
+  {
+    "action": "procedures.steps.trial_stop",
+    "guards": [
+      "require_admin_if_accounts_exist"
+    ],
+    "params": [
+      "session_token",
+      "trial_id"
+    ]
+  },
+  {
+    "action": "procedures.steps.unassign",
+    "guards": [
+      "require_admin_if_accounts_exist"
+    ],
+    "params": [
+      "procedure_id",
+      "session_token",
+      "step"
     ]
   },
   {
@@ -1756,6 +1861,140 @@
     ]
   },
   {
+    "action": "work.list",
+    "guards": [
+      "require_admin_if_accounts_exist"
+    ],
+    "params": [
+      "session_token"
+    ]
+  },
+  {
+    "action": "work.get",
+    "guards": [
+      "require_admin_if_accounts_exist"
+    ],
+    "params": [
+      "kind_id",
+      "session_token"
+    ]
+  },
+  {
+    "action": "work.save",
+    "guards": [
+      "require_admin_if_accounts_exist"
+    ],
+    "params": [
+      "agent_id",
+      "answer_format",
+      "check_function_id",
+      "description",
+      "is_active",
+      "kind_id",
+      "name",
+      "schedule_id",
+      "session_token"
+    ]
+  },
+  {
+    "action": "work.delete",
+    "guards": [
+      "require_admin_if_accounts_exist"
+    ],
+    "params": [
+      "kind_id",
+      "session_token"
+    ]
+  },
+  {
+    "action": "work.judge",
+    "guards": [
+      "require_admin_if_accounts_exist",
+      "session_user"
+    ],
+    "params": [
+      "correct",
+      "expected",
+      "kind_id",
+      "session_token",
+      "task_id"
+    ]
+  },
+  {
+    "action": "work.draft_start",
+    "guards": [
+      "require_admin_if_accounts_exist",
+      "session_user"
+    ],
+    "params": [
+      "kind_id",
+      "max_cost_usd",
+      "model",
+      "needed",
+      "provider",
+      "session_token"
+    ]
+  },
+  {
+    "action": "work.draft_judge",
+    "guards": [
+      "require_admin_if_accounts_exist"
+    ],
+    "params": [
+      "draft_id",
+      "session_token",
+      "task_id",
+      "verdict"
+    ]
+  },
+  {
+    "action": "work.draft_update",
+    "guards": [
+      "require_admin_if_accounts_exist"
+    ],
+    "params": [
+      "draft_id",
+      "max_cost_usd",
+      "needed",
+      "session_token"
+    ]
+  },
+  {
+    "action": "work.draft_revise",
+    "guards": [
+      "require_admin_if_accounts_exist"
+    ],
+    "params": [
+      "draft_id",
+      "model",
+      "note",
+      "provider",
+      "session_token"
+    ]
+  },
+  {
+    "action": "work.draft_approve",
+    "guards": [
+      "require_admin_if_accounts_exist",
+      "session_user"
+    ],
+    "params": [
+      "draft_id",
+      "session_token"
+    ]
+  },
+  {
+    "action": "work.draft_discard",
+    "guards": [
+      "require_admin_if_accounts_exist",
+      "session_user"
+    ],
+    "params": [
+      "draft_id",
+      "session_token"
+    ]
+  },
+  {
     "action": "schedules.create",
     "guards": [
       "require_admin_if_accounts_exist"
@@ -1768,6 +2007,8 @@
       "max_cost_usd",
       "max_runs",
       "name",
+      "procedure_args",
+      "procedure_id",
       "session_token",
       "start_at"
     ]
@@ -1781,12 +2022,15 @@
       "clear_ends_at",
       "clear_max_cost_usd",
       "clear_max_runs",
+      "clear_procedure",
       "ends_at",
       "goal",
       "interval_seconds",
       "is_active",
       "max_cost_usd",
       "max_runs",
+      "procedure_args",
+      "procedure_id",
       "schedule_id",
       "session_token"
     ]

@@ -25,6 +25,10 @@ The check **reads and compiles the code; it does not run it.** A function runs o
 
 The approved function or document exists but nobody has it yet. Under **Decided**, tick the agents that should have it and press **Give**; they get the matching permission. System agents cannot be given one. A document proposed under a name that exists becomes a new version of it (`procedure_history` keeps the old one).
 
+## Procedures for scheduled work
+
+When an administrator presses **Start** on a schedule's [kind of work](work-kinds.md#turn-it-into-a-procedure), the creator writes a procedure body and its model steps (action `draft_procedure`). This does not go through Approvals: the draft is tried on past and new runs first, and is approved there. The model that writes it is picked at the start, because a system agent has none of its own on a new install.
+
 ## Limits
 
 - Only the creator can propose a usage document. Any agent may still propose a function, as before.

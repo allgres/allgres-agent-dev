@@ -909,7 +909,7 @@ CREATE INDEX IF NOT EXISTS sessions_project_idx
 -- run, most recently when, against which session" -- queryable in
 -- PostgreSQL like everything else here, not held anywhere in worker memory.
 -- Firing is a plain now() >= next_run_at poll (fn_run_schedules, called
--- from fn_pump alongside fn_watchdog/fn_dispatch_tasks), not pg_cron or any
+-- by the worker between fn_watchdog and fn_dispatch_tasks), not pg_cron or any
 -- external scheduler -- one less extension dependency, and the same
 -- restart-survives-for-free property every other queue in this file
 -- already has: state is a row, not a timer running somewhere.
@@ -2197,6 +2197,70 @@ CREATE TABLE IF NOT EXISTS allgres_private.procedure_calls (
 );
 CREATE INDEX IF NOT EXISTS procedure_calls_queued_idx
   ON allgres_private.procedure_calls (created_at) WHERE status = 'queued';
+-- 'waiting': stopped at a model step until its answer is stored, then 'queued'
+-- again (sql/procedure_infer.sql).
+ALTER TABLE allgres_private.procedure_calls DROP CONSTRAINT IF EXISTS procedure_calls_status_check;
+ALTER TABLE allgres_private.procedure_calls ADD CONSTRAINT procedure_calls_status_check
+  CHECK (status IN ('queued', 'in_flight', 'waiting', 'harvested', 'lost'));
+
+-- A schedule may run a procedure in place of its agent's turns; the agent takes
+-- over when the procedure cannot do the work (sql/procedure_schedules.sql).
+-- 'direct': this call is the whole task, not one step of an agent's.
+ALTER TABLE allgres_private.procedure_calls ADD COLUMN IF NOT EXISTS direct boolean NOT NULL DEFAULT false;
+-- read_only: the worker runs it in a read-only transaction. is_draft: written by
+-- the creator and still being tried (sql/procedure_drafts.sql); nobody else may
+-- run it, and it is not listed.
+ALTER TABLE allgres_private.procedures
+  ADD COLUMN IF NOT EXISTS read_only boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS is_draft boolean NOT NULL DEFAULT false;
+ALTER TABLE allgres_private.schedules
+  ADD COLUMN IF NOT EXISTS procedure_id uuid REFERENCES allgres_private.procedures(procedure_id) ON DELETE SET NULL,
+  ADD COLUMN IF NOT EXISTS procedure_args jsonb NOT NULL DEFAULT '{}'::jsonb;
+
+-- What a procedure's model steps ask. max_inputs: how many different inputs one
+-- run may ask this step about (the first, plus three more if data changed
+-- while the run waited); a step used in a loop needs a higher number.
+CREATE TABLE IF NOT EXISTS allgres_private.procedure_steps (
+  procedure_id  uuid NOT NULL REFERENCES allgres_private.procedures(procedure_id) ON DELETE CASCADE,
+  step          text NOT NULL,
+  instructions  text NOT NULL,
+  answer_format jsonb,
+  max_inputs    int NOT NULL DEFAULT 4 CHECK (max_inputs BETWEEN 1 AND 100),
+  llm_config    jsonb,
+  created_at    timestamptz NOT NULL DEFAULT now(),
+  updated_at    timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (procedure_id, step)
+);
+-- check_function_id: judges each answer before the run goes on. assigned: the
+-- model a trial found (sql/step_trials.sql), {"provider","model"}. Kept apart
+-- from llm_config, which only a person sets.
+ALTER TABLE allgres_private.procedure_steps
+  ADD COLUMN IF NOT EXISTS check_function_id uuid REFERENCES allgres_private.functions(function_id) ON DELETE SET NULL,
+  ADD COLUMN IF NOT EXISTS assigned jsonb,
+  ADD COLUMN IF NOT EXISTS assigned_at timestamptz;
+
+-- The answers one run already has, so running it again does not ask again.
+CREATE TABLE IF NOT EXISTS allgres_private.procedure_waits (
+  wait_id     uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  call_id     uuid NOT NULL REFERENCES allgres_private.procedure_calls(call_id) ON DELETE CASCADE,
+  step        text NOT NULL,
+  input       jsonb NOT NULL,
+  input_hash  text NOT NULL,
+  status      text NOT NULL DEFAULT 'waiting' CHECK (status IN ('waiting', 'answered', 'failed')),
+  answer      jsonb,
+  error       text,
+  attempts    int NOT NULL DEFAULT 0,
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  updated_at  timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (call_id, step, input_hash)
+);
+-- raised: the assigned model's answer could not be used, so the step's original
+-- model answers. check_status: 'answer' is there but still being checked.
+ALTER TABLE allgres_private.procedure_waits
+  ADD COLUMN IF NOT EXISTS raised boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS check_status text CHECK (check_status IN ('queued', 'in_flight')),
+  ADD COLUMN IF NOT EXISTS check_at timestamptz;
+CREATE INDEX IF NOT EXISTS procedure_waits_check_idx ON allgres_private.procedure_waits (check_at) WHERE check_status IS NOT NULL;
 
 -- 'embedding': fn_search_agents' own query text, queued and claimed exactly
 -- like 'llm' (same provider/auth_kind resolution in fn_claim_outbound, same
@@ -2213,7 +2277,15 @@ CREATE INDEX IF NOT EXISTS procedure_calls_queued_idx
 -- passing the raw HTTP response through.
 ALTER TABLE allgres_private.outbound_calls DROP CONSTRAINT IF EXISTS outbound_calls_kind_check;
 ALTER TABLE allgres_private.outbound_calls ADD CONSTRAINT outbound_calls_kind_check
-  CHECK (kind IN ('llm', 'function', 'embedding', 'capability_search', 'recall', 'mcp'));
+  CHECK (kind IN ('llm', 'function', 'embedding', 'capability_search', 'recall', 'mcp', 'infer'));
+
+-- 'infer': a model step of a procedure (sql/procedure_infer.sql). These two say
+-- which step asked and which stored wait the answer belongs to. No foreign key:
+-- the row outlives both, and procedure_waits is not part of a backup.
+ALTER TABLE allgres_private.outbound_calls ADD COLUMN IF NOT EXISTS procedure_step text;
+ALTER TABLE allgres_private.outbound_calls ADD COLUMN IF NOT EXISTS procedure_wait_id uuid;
+CREATE INDEX IF NOT EXISTS outbound_calls_procedure_wait_idx
+  ON allgres_private.outbound_calls (procedure_wait_id) WHERE procedure_wait_id IS NOT NULL;
 
 -- Per-function model override/canary tracking. procedure_function_id is stamped on
 -- BOTH sides of the "function call, then the turn that processes its result"
@@ -2237,6 +2309,8 @@ ALTER TABLE allgres_private.outbound_calls
   ADD COLUMN IF NOT EXISTS procedure_id uuid REFERENCES allgres_private.procedures(procedure_id),
   ADD COLUMN IF NOT EXISTS experiment_id uuid REFERENCES allgres_private.model_experiments(experiment_id),
   ADD COLUMN IF NOT EXISTS outcome text CHECK (outcome IN ('success', 'failure'));
+CREATE INDEX IF NOT EXISTS outbound_calls_infer_step_idx
+  ON allgres_private.outbound_calls (procedure_id, procedure_step) WHERE kind = 'infer';
 
 CREATE INDEX IF NOT EXISTS outbound_calls_procedure_function_idx
   ON allgres_private.outbound_calls (procedure_function_id) WHERE procedure_function_id IS NOT NULL;
@@ -4180,6 +4254,40 @@ BEGIN
 END;
 $fn$;
 
+-- The model a task runs on before any function, procedure or step says otherwise.
+CREATE OR REPLACE FUNCTION allgres_private.task_llm_config(p_task_id uuid)
+RETURNS jsonb
+LANGUAGE plpgsql
+STABLE
+SET search_path = allgres_private, pg_temp
+AS $fn$
+DECLARE
+  t allgres_private.tasks%ROWTYPE;
+  v_user_cfg jsonb;
+BEGIN
+  SELECT * INTO STRICT t FROM allgres_private.tasks WHERE task_id = p_task_id;
+  -- Human chat preferences override only the shared Agent's provider/model.
+  -- A schedule, direct SQL session, or delegated child has no user mapping
+  -- and therefore continues to use the administrator-owned Agent default.
+  SELECT pref.llm_config INTO v_user_cfg
+  FROM allgres_private.user_agent_preferences pref
+  WHERE pref.agent_id=t.agent_id AND pref.user_id=(
+    SELECT owner_id FROM (
+      SELECT user_id owner_id FROM allgres_private.user_agent_chat_sessions WHERE session_id=t.session_id
+      UNION
+      SELECT user_id FROM allgres_private.user_project_chat_sessions WHERE session_id=t.session_id
+      UNION
+      SELECT user_id FROM allgres_private.conversations WHERE session_id=t.session_id
+    ) owners LIMIT 1
+  );
+  -- A model chosen for this one task (fn_canvas_run, sql/canvas.sql) beats
+  -- both the Agent default and the chat preference; a function/procedure
+  -- override still beats it.
+  RETURN (SELECT llm_config FROM allgres_private.policies WHERE agent_id = t.agent_id)
+    || COALESCE(v_user_cfg, '{}'::jsonb) || COALESCE(t.llm_override, '{}'::jsonb);
+END;
+$fn$;
+
 CREATE OR REPLACE FUNCTION allgres_public.fn_next_step(p_task_id uuid)
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -4197,7 +4305,6 @@ DECLARE
   v_functions jsonb;
   v_input_text text;
   v_cfg jsonb;
-  v_user_cfg jsonb;
   v_memories jsonb;
   v_memory_ids uuid[];
   v_procedures jsonb;
@@ -4612,25 +4719,7 @@ BEGIN
     END IF;
   END IF;
 
-  -- Human chat preferences override only the shared Agent's provider/model.
-  -- A schedule, direct SQL session, or delegated child has no user mapping
-  -- and therefore continues to use the administrator-owned Agent default.
-  SELECT pref.llm_config INTO v_user_cfg
-  FROM allgres_private.user_agent_preferences pref
-  WHERE pref.agent_id=t.agent_id AND pref.user_id=(
-    SELECT owner_id FROM (
-      SELECT user_id owner_id FROM allgres_private.user_agent_chat_sessions WHERE session_id=t.session_id
-      UNION
-      SELECT user_id FROM allgres_private.user_project_chat_sessions WHERE session_id=t.session_id
-      UNION
-      SELECT user_id FROM allgres_private.conversations WHERE session_id=t.session_id
-    ) owners LIMIT 1
-  );
-  v_cfg := p.llm_config || COALESCE(v_user_cfg,'{}'::jsonb);
-  -- A model chosen for this one task (fn_canvas_run, sql/canvas.sql) beats
-  -- both the Agent default and the chat preference; a function/procedure
-  -- override below still beats it.
-  v_cfg := v_cfg || COALESCE(t.llm_override, '{}'::jsonb);
+  v_cfg := allgres_private.task_llm_config(p_task_id);
   IF v_effective_override IS NOT NULL THEN
     v_cfg := v_cfg || jsonb_build_object(
       'provider', v_effective_override->>'provider', 'model', v_effective_override->>'model'
@@ -4823,7 +4912,8 @@ BEGIN
   v_action := v_parsed->>'action';
   IF v_action IS NULL OR v_action NOT IN (
     'final_answer', 'execute_sql', 'call_function', 'run_procedure', 'delegate', 'search_agents', 'search_capabilities', 'recall', 'await_human', 'propose_change',
-    'remember', 'create_agent', 'propose_fix', 'await_children', 'create_function', 'update_function', 'create_procedure'
+    'remember', 'create_agent', 'propose_fix', 'await_children', 'create_function', 'update_function', 'create_procedure',
+    'draft_procedure'
   ) THEN
     PERFORM allgres_private.append_log(
       p_task_id, t.step_count + 1, 'error',
@@ -5959,6 +6049,16 @@ BEGIN
     RETURN jsonb_build_object('action', 'continue', 'proposal_id', v_proposal);
   END IF;
 
+  -- The body the creator was asked to write (sql/procedure_drafts.sql).
+  IF v_action = 'draft_procedure' THEN
+    v_answer := allgres_private.submit_procedure_draft(p_task_id, v_parsed);
+    IF v_answer IS NULL THEN RETURN jsonb_build_object('action', 'done'); END IF;
+    PERFORM allgres_private.append_log(p_task_id, t.step_count + 1, 'error',
+      jsonb_build_object('reason', 'draft_rejected', 'message', v_answer));
+    UPDATE allgres_private.tasks SET step_count = step_count + 1, updated_at = now() WHERE task_id = p_task_id;
+    RETURN jsonb_build_object('action', 'continue', 'reason', 'draft_rejected');
+  END IF;
+
   IF v_action = 'create_procedure' THEN
     -- A usage document is shared with whoever is granted it, so it is the
     -- creator's job only, and always waits for a person.
@@ -6366,7 +6466,8 @@ BEGIN
     ));
     -- Per-provider, not a name check -- see response_format_json_object's
     -- own comment on allgres_private.llm_providers.
-    IF v_prov.response_format_json_object THEN
+    -- A procedure step that asks for plain text must not be forced into JSON.
+    IF v_prov.response_format_json_object AND p_spec->>'answer' IS DISTINCT FROM 'text' THEN
       v_body := v_body || jsonb_build_object(
         'response_format', jsonb_build_object('type', 'json_object')
       );
@@ -6432,7 +6533,9 @@ $fn$;
 -- call is -- it is a Procedure's own internal utility call, not a step in
 -- the visible agent/LLM conversation, and (see KNOWN_ISSUES.md's Phase 3e
 -- entry) its cost is not yet attributed to any schedule's spent_cost_usd
--- budget, a known gap for a later slice if this path sees real use.
+-- budget. It also holds the worker's SQL thread for the whole HTTP round trip.
+-- New bodies use fn_infer (sql/procedure_infer.sql), which has neither problem;
+-- this stays for bodies already written.
 --
 -- A network-level failure (bad status, timeout, unparsable body) comes
 -- back as {"ok": false, "error": ...} rather than an exception, so a
@@ -6512,6 +6615,7 @@ DECLARE
   v_out jsonb := '[]'::jsonb;
 BEGIN
   PERFORM set_config('statement_timeout', '2000', true);
+  PERFORM allgres_private.start_direct_procedures();
 
   FOR t IN
     SELECT task_id, agent_id
@@ -6554,7 +6658,7 @@ BEGIN
       AND NOT EXISTS (
         SELECT 1 FROM allgres_private.procedure_calls pc
         WHERE pc.task_id = tasks.task_id
-          AND pc.status IN ('queued', 'in_flight')
+          AND pc.status IN ('queued', 'in_flight', 'waiting')
       )
     ORDER BY created_at
     FOR UPDATE SKIP LOCKED
@@ -7042,7 +7146,7 @@ DECLARE
 BEGIN
   PERFORM set_config('statement_timeout', '2000', true);
   FOR r IN
-    SELECT pc.call_id, pc.task_id, pc.args, p.sql_ident, a.pg_role
+    SELECT pc.call_id, pc.task_id, pc.args, p.sql_ident, p.read_only, a.pg_role
     FROM allgres_private.procedure_calls pc
     JOIN allgres_private.tasks t ON t.task_id = pc.task_id
     JOIN allgres_private.procedures p ON p.procedure_id = pc.procedure_id
@@ -7061,6 +7165,7 @@ BEGIN
       'task_id', r.task_id,
       'sql_ident', r.sql_ident,
       'args', r.args,
+      'read_only', r.read_only,
       'pg_role', r.pg_role
     ));
     v_n := v_n + 1;
@@ -7082,6 +7187,9 @@ DECLARE
   v_payload jsonb;
   v_result jsonb;
   v_running boolean;
+  -- The body returned {"fallback": true}: src/procedure_exec.rs has undone its
+  -- writes, exactly as for an error.
+  v_fallback boolean := COALESCE(p_ok, false) AND p_result @> '{"fallback": true}';
 BEGIN
   PERFORM set_config('statement_timeout', '2000', true);
 
@@ -7103,12 +7211,15 @@ BEGIN
 
   SELECT name INTO v_pname FROM allgres_private.procedures WHERE procedure_id = c.procedure_id;
 
-  PERFORM allgres_private.mark_capability_outcome(c.task_id,'procedure',v_pname,COALESCE(p_ok,false));
+  PERFORM allgres_private.mark_capability_outcome(c.task_id,'procedure',v_pname,COALESCE(p_ok,false) AND NOT COALESCE(v_fallback,false));
 
   IF COALESCE(p_ok, false) THEN
     v_payload := jsonb_build_object(
       'type', 'procedure_result',
       'content', jsonb_build_object('procedure', v_pname, 'result', COALESCE(p_result, 'null'::jsonb))
+        || CASE WHEN v_fallback THEN jsonb_build_object('note',
+             'The procedure could not do this and nothing it wrote to the database was kept. Do the work another way.')
+           ELSE '{}'::jsonb END
     );
   ELSE
     v_payload := jsonb_build_object(
@@ -7121,7 +7232,11 @@ BEGIN
     SELECT 1 FROM allgres_private.tasks WHERE task_id = c.task_id AND status = 'running'
   ) INTO v_running;
 
-  IF v_running THEN
+  IF v_running AND c.direct THEN
+    v_result := allgres_private.finish_direct_procedure(p_call_id, p_result, CASE
+      WHEN v_fallback THEN COALESCE(NULLIF(p_result->>'reason', ''), 'the procedure gave no reason')
+      WHEN NOT COALESCE(p_ok, false) THEN 'it failed: ' || COALESCE(p_error, 'execution failed') END);
+  ELSIF v_running THEN
     BEGIN
       v_result := allgres_public.fn_submit_result(c.task_id, v_payload);
     EXCEPTION WHEN others THEN
@@ -7230,6 +7345,102 @@ EXCEPTION WHEN others THEN
 END;
 $fn$;
 
+-- What these tokens cost at the model's price; NULL when either is unknown.
+CREATE OR REPLACE FUNCTION allgres_private.llm_call_cost(p_provider_id uuid, p_model text, p_usage jsonb)
+RETURNS numeric LANGUAGE sql STABLE SET search_path = allgres_private, pg_temp AS $fn$
+  SELECT COALESCE((p_usage->>'prompt_tokens')::numeric, 0) / 1000.0 * input_price_per_1k
+       + COALESCE((p_usage->>'completion_tokens')::numeric, 0) / 1000.0 * output_price_per_1k
+  FROM allgres_private.llm_model_prices WHERE provider_id = p_provider_id AND model = p_model AND p_usage IS NOT NULL
+$fn$;
+
+-- Tokens and cost of one answered model call, on its own row and on the
+-- budget of the schedule that started its task. Used by a turn of an agent
+-- ('llm') and by a model step of a procedure ('infer', sql/procedure_infer.sql).
+CREATE OR REPLACE FUNCTION allgres_private.record_llm_usage(p_call_id uuid, p_body text)
+RETURNS void
+LANGUAGE plpgsql
+SET search_path = allgres_private, pg_temp
+AS $fn$
+DECLARE
+  c allgres_private.outbound_calls%ROWTYPE;
+  v_usage jsonb;
+  v_cost_usd numeric;
+  v_schedule_id uuid;
+BEGIN
+  SELECT * INTO STRICT c FROM allgres_private.outbound_calls WHERE call_id = p_call_id;
+  -- Cost/usage (KNOWN_ISSUES.md's own "deliberately not here" on
+  -- schedules.max_cost_usd, closed): parsed only for a genuinely
+  -- successful 'llm' call -- an error response has no usage worth
+  -- recording. cost_usd stays NULL, not a false 0, unless BOTH the
+  -- provider's response actually carried a recognized usage shape AND
+  -- this (provider_id, model) pair has a price row -- an unpriced model
+  -- must never look free.
+  v_usage := allgres_private.llm_usage_from_http(p_body);
+  v_cost_usd := allgres_private.llm_call_cost(c.provider_id, c.request_body->>'model', v_usage);
+  UPDATE allgres_private.outbound_calls
+  SET prompt_tokens = (v_usage->>'prompt_tokens')::int,
+      completion_tokens = (v_usage->>'completion_tokens')::int,
+      cost_usd = v_cost_usd
+  WHERE call_id = p_call_id;
+
+  -- Attribute that cost to the schedule (if any) whose own run spawned
+  -- this call's task, and let it cross max_cost_usd the moment it
+  -- happens rather than only at fn_run_schedules' next tick -- a
+  -- schedule firing hourly must not be able to run up to 23 hours past
+  -- its own budget before anything notices. No-op (both the UPDATE and
+  -- the deactivation check) when v_cost_usd is NULL -- an unpriced
+  -- model's calls are invisible to a cost budget the same way they are
+  -- to every other cost figure this feature computes, not silently
+  -- treated as free spend.
+  IF v_cost_usd IS NOT NULL THEN
+    SELECT s.schedule_id INTO v_schedule_id
+    FROM allgres_private.tasks t
+    JOIN allgres_private.sessions s ON s.session_id = t.session_id
+    WHERE t.task_id = c.task_id AND s.schedule_id IS NOT NULL;
+    IF v_schedule_id IS NOT NULL THEN
+      UPDATE allgres_private.schedules
+      SET spent_cost_usd = spent_cost_usd + v_cost_usd,
+          updated_at = now()
+      WHERE schedule_id = v_schedule_id;
+      UPDATE allgres_private.schedules
+      SET is_active = false, updated_at = now()
+      WHERE schedule_id = v_schedule_id
+        AND max_cost_usd IS NOT NULL AND spent_cost_usd >= max_cost_usd;
+    END IF;
+  END IF;
+END;
+$fn$;
+
+-- Auto-detect a provider that rejects response_format outright (a real
+-- local-server incompatibility, not a hypothetical -- confirmed live
+-- against LM Studio) instead of leaving an operator to notice the same
+-- HTTP 400 and flip response_format_json_object's own checkbox by
+-- hand. This flips it here, at the moment the error is first seen, on
+-- the row's real provider_id; the task's own next retry (already
+-- happening on its own via the normal max_retries path -- nothing
+-- extra queued or requeued from here) calls build_llm_http fresh, the
+-- same as any other retry, which reads this column live and simply
+-- stops sending the field. A narrow signature match on p_status and
+-- the exact phrase this specific rejection uses, not "any 400 means
+-- turn it off" -- an unrelated 400 (a bad API key, a context-length
+-- error, ...) must never touch this column.
+CREATE OR REPLACE FUNCTION allgres_private.note_response_format_rejected(
+  p_provider_id uuid, p_status int, p_body text
+) RETURNS boolean
+LANGUAGE plpgsql
+SET search_path = allgres_private, pg_temp
+AS $fn$
+BEGIN
+  IF p_status = 400 AND p_body ILIKE '%response_format.type%' THEN
+    UPDATE allgres_private.llm_providers
+    SET response_format_json_object = false
+    WHERE provider_id = p_provider_id AND response_format_json_object;
+    RETURN FOUND;
+  END IF;
+  RETURN false;
+END;
+$fn$;
+
 CREATE OR REPLACE FUNCTION allgres_public.fn_complete_outbound(
   p_call_id uuid,
   p_status int,
@@ -7249,10 +7460,6 @@ DECLARE
   v_query_vec double precision[];
   v_requester uuid;
   v_expected_model text;
-  v_usage jsonb;
-  v_price allgres_private.llm_model_prices%ROWTYPE;
-  v_cost_usd numeric;
-  v_schedule_id uuid;
   v_mcp_fname text;
 BEGIN
   PERFORM set_config('statement_timeout', '2000', true);
@@ -7296,6 +7503,12 @@ BEGIN
       response_body = left(COALESCE(p_body, ''), 200000),
       updated_at = now()
   WHERE call_id = p_call_id;
+
+  -- A procedure's model step is not a turn of the agent: its answer goes to the
+  -- waiting procedure, not to fn_submit_result.
+  IF c.kind = 'infer' THEN
+    RETURN jsonb_build_object('submit', allgres_private.complete_infer(p_call_id, p_status, p_body), 'call_id', p_call_id);
+  END IF;
 
   IF c.kind = 'function' THEN
     SELECT name INTO v_mcp_fname FROM allgres_private.functions WHERE function_id = c.procedure_function_id;
@@ -7484,24 +7697,7 @@ BEGIN
       END IF;
     END IF;
   ELSIF p_status IS NULL OR p_status >= 400 OR p_status < 200 OR allgres_private.llm_body_is_error(p_body) THEN
-    -- Auto-detect a provider that rejects response_format outright (a real
-    -- local-server incompatibility, not a hypothetical -- confirmed live
-    -- against LM Studio) instead of leaving an operator to notice the same
-    -- HTTP 400 and flip response_format_json_object's own checkbox by
-    -- hand. This flips it here, at the moment the error is first seen, on
-    -- the row's real provider_id; the task's own next retry (already
-    -- happening on its own via the normal max_retries path -- nothing
-    -- extra queued or requeued from here) calls build_llm_http fresh, the
-    -- same as any other retry, which reads this column live and simply
-    -- stops sending the field. A narrow signature match on p_status and
-    -- the exact phrase this specific rejection uses, not "any 400 means
-    -- turn it off" -- an unrelated 400 (a bad API key, a context-length
-    -- error, ...) must never touch this column.
-    IF p_status = 400 AND p_body ILIKE '%response_format.type%' THEN
-      UPDATE allgres_private.llm_providers
-      SET response_format_json_object = false
-      WHERE provider_id = c.provider_id AND response_format_json_object;
-    END IF;
+    PERFORM allgres_private.note_response_format_rejected(c.provider_id, p_status, p_body);
     v_payload := jsonb_build_object(
       'type', 'error',
       'message', 'llm http ' || COALESCE(p_status::text, '0') || ': ' || left(COALESCE(p_body, ''), 2000)
@@ -7519,56 +7715,7 @@ BEGIN
       'parsed', v_parsed
     );
 
-    -- Cost/usage (KNOWN_ISSUES.md's own "deliberately not here" on
-    -- schedules.max_cost_usd, closed): parsed only for a genuinely
-    -- successful 'llm' call -- an error response has no usage worth
-    -- recording. cost_usd stays NULL, not a false 0, unless BOTH the
-    -- provider's response actually carried a recognized usage shape AND
-    -- this (provider_id, model) pair has a price row -- an unpriced model
-    -- must never look free.
-    v_usage := allgres_private.llm_usage_from_http(p_body);
-    v_cost_usd := NULL;
-    IF v_usage IS NOT NULL THEN
-      SELECT * INTO v_price
-      FROM allgres_private.llm_model_prices
-      WHERE provider_id = c.provider_id AND model = (c.request_body->>'model');
-      IF FOUND THEN
-        v_cost_usd :=
-          (COALESCE((v_usage->>'prompt_tokens')::numeric, 0) / 1000.0) * v_price.input_price_per_1k
-          + (COALESCE((v_usage->>'completion_tokens')::numeric, 0) / 1000.0) * v_price.output_price_per_1k;
-      END IF;
-    END IF;
-    UPDATE allgres_private.outbound_calls
-    SET prompt_tokens = (v_usage->>'prompt_tokens')::int,
-        completion_tokens = (v_usage->>'completion_tokens')::int,
-        cost_usd = v_cost_usd
-    WHERE call_id = p_call_id;
-
-    -- Attribute that cost to the schedule (if any) whose own run spawned
-    -- this call's task, and let it cross max_cost_usd the moment it
-    -- happens rather than only at fn_run_schedules' next tick -- a
-    -- schedule firing hourly must not be able to run up to 23 hours past
-    -- its own budget before anything notices. No-op (both the UPDATE and
-    -- the deactivation check) when v_cost_usd is NULL -- an unpriced
-    -- model's calls are invisible to a cost budget the same way they are
-    -- to every other cost figure this feature computes, not silently
-    -- treated as free spend.
-    IF v_cost_usd IS NOT NULL THEN
-      SELECT s.schedule_id INTO v_schedule_id
-      FROM allgres_private.tasks t
-      JOIN allgres_private.sessions s ON s.session_id = t.session_id
-      WHERE t.task_id = c.task_id AND s.schedule_id IS NOT NULL;
-      IF v_schedule_id IS NOT NULL THEN
-        UPDATE allgres_private.schedules
-        SET spent_cost_usd = spent_cost_usd + v_cost_usd,
-            updated_at = now()
-        WHERE schedule_id = v_schedule_id;
-        UPDATE allgres_private.schedules
-        SET is_active = false, updated_at = now()
-        WHERE schedule_id = v_schedule_id
-          AND max_cost_usd IS NOT NULL AND spent_cost_usd >= max_cost_usd;
-      END IF;
-    END IF;
+    PERFORM allgres_private.record_llm_usage(p_call_id, p_body);
   END IF;
 
   -- The task may have been failed by the watchdog or by max_steps while this
@@ -7721,7 +7868,7 @@ DECLARE
 BEGIN
   PERFORM set_config('statement_timeout', '2000', true);
   FOR r IN
-    SELECT call_id, task_id, kind, method, function, url
+    SELECT call_id, task_id, kind, method, function, url, procedure_wait_id
     FROM allgres_private.outbound_calls
     WHERE status = 'in_flight'
       AND updated_at < now() - make_interval(secs => GREATEST(15, COALESCE(p_timeout_seconds, 90)))
@@ -7745,7 +7892,9 @@ BEGIN
     SET status = 'lost', error = 'timeout', updated_at = now(),
         outcome = CASE WHEN procedure_function_id IS NOT NULL THEN 'failure' ELSE outcome END
     WHERE call_id = r.call_id;
-    IF EXISTS (SELECT 1 FROM allgres_private.tasks WHERE task_id = r.task_id AND status = 'running') THEN
+    IF r.kind = 'infer' THEN
+      PERFORM allgres_private.retry_infer(r.procedure_wait_id, 'the model did not answer in time');
+    ELSIF EXISTS (SELECT 1 FROM allgres_private.tasks WHERE task_id = r.task_id AND status = 'running') THEN
       -- A GET (or anything that isn't a 'function' call at all -- an 'llm'/
       -- 'embedding'/'recall' completion has no side effect on an external
       -- system beyond redundant inference cost) is idempotent by HTTP
@@ -7866,7 +8015,7 @@ BEGIN
   -- 60s the same way the shared 90s default already does above HTTP_TIMEOUT
   -- (45s, see that constant's own comment).
   FOR r IN
-    SELECT call_id, task_id
+    SELECT call_id, task_id, direct
     FROM allgres_private.procedure_calls
     WHERE status = 'in_flight'
       AND updated_at < now() - make_interval(secs => GREATEST(150, COALESCE(p_timeout_seconds, 90)))
@@ -7877,16 +8026,22 @@ BEGIN
     WHERE call_id = r.call_id;
     IF EXISTS (SELECT 1 FROM allgres_private.tasks WHERE task_id = r.task_id AND status = 'running') THEN
       BEGIN
-        PERFORM allgres_public.fn_submit_result(
-          r.task_id,
-          jsonb_build_object('type', 'error', 'message', 'procedure execution timeout')
-        );
+        IF r.direct THEN
+          PERFORM allgres_private.finish_direct_procedure(r.call_id, NULL, 'it did not finish');
+        ELSE
+          PERFORM allgres_public.fn_submit_result(
+            r.task_id,
+            jsonb_build_object('type', 'error', 'message', 'procedure execution timeout')
+          );
+        END IF;
       EXCEPTION WHEN others THEN
         RAISE WARNING 'fn_watchdog: fn_submit_result failed for task % after procedure timeout: %', r.task_id, SQLERRM;
       END;
     END IF;
     n := n + 1;
   END LOOP;
+
+  n := n + allgres_private.sweep_infer(p_timeout_seconds);
 
   FOR r IN
     SELECT procedure_id

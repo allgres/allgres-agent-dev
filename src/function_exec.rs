@@ -129,9 +129,9 @@ pub(crate) fn run_guarded_build(
 /// session therefore must prohibit role changes while author code runs,
 /// including set_config('role', ...) and dynamically constructed statements.
 /// On a PostgreSQL error the enclosing subtransaction restores this context.
-pub(crate) fn with_fixed_role<F>(run: F) -> Result<Value, String>
+pub(crate) fn with_fixed_role<F, E>(run: F) -> Result<Value, E>
 where
-    F: FnOnce() -> Result<Value, String>,
+    F: FnOnce() -> Result<Value, E>,
 {
     let mut user_id = pg_sys::InvalidOid;
     let mut security_context = 0;
@@ -230,8 +230,11 @@ pub(crate) fn claim_function_call_jobs(limit: i32) -> Value {
 /// `run_sandboxed_sql`. Unlike that function, there is no separately
 /// validated SQL text to shape here: the built Function *is* the
 /// sandboxed artifact, so this just calls it with the agent's own args.
+///
+/// `call_id` is `None` for a check of a finished run (sql/work_kinds.sql),
+/// which belongs to no running task: it may only read.
 fn run_function_call(
-    call_id: &str,
+    call_id: Option<&str>,
     sql_ident: &str,
     args: &Value,
     pg_role: Option<&str>,
@@ -245,11 +248,14 @@ fn run_function_call(
     BackgroundWorker::transaction(|| {
         run_in_subtransaction(|| {
             let dropped = drop_privileges()
-                && Spi::run_with_args(
-                    "SELECT allgres_private.begin_local_execution('function_calls', $1::uuid)",
-                    &[call_id.into()],
-                )
-                .is_ok()
+                && match call_id {
+                    Some(id) => Spi::run_with_args(
+                        "SELECT allgres_private.begin_local_execution('function_calls', $1::uuid)",
+                        &[id.into()],
+                    )
+                    .is_ok(),
+                    None => Spi::run("SET LOCAL transaction_read_only = on").is_ok(),
+                }
                 && Spi::run(&format!("SET LOCAL ROLE {role}")).is_ok()
                 && Spi::run("SET LOCAL search_path = pg_temp").is_ok()
                 && Spi::run(&format!(
@@ -332,9 +338,55 @@ pub(crate) fn pump_function_calls() -> usize {
         }
         let args = call.get("args").cloned().unwrap_or_else(|| json!({}));
         let pg_role = call.get("pg_role").and_then(Value::as_str);
-        let outcome = run_function_call(call_id, sql_ident, &args, pg_role);
+        let outcome = run_function_call(Some(call_id), sql_ident, &args, pg_role);
         submit_function_call_result(call_id, outcome);
         n += 1;
     }
     n
+}
+
+/// Runs check functions: of runs that just finished (sql/work_kinds.sql), and
+/// of answers of model steps and of their trials (sql/step_trials.sql).
+pub(crate) fn pump_work_checks() -> usize {
+    let claimed = BackgroundWorker::transaction(|| {
+        if !drop_privileges() {
+            return Value::Null;
+        }
+        Spi::get_one_with_args::<JsonB>(
+            "SELECT allgres_public.fn_claim_work_checks($1)",
+            &[SQL_CLAIM_LIMIT.into()],
+        )
+        .ok()
+        .flatten()
+        .map(|j| j.0)
+        .unwrap_or(Value::Null)
+    });
+    let Some(checks) = claimed.get("checks").and_then(Value::as_array) else {
+        return 0;
+    };
+    for check in checks {
+        let text = |key: &str| check.get(key).and_then(Value::as_str);
+        let (Some(what), Some(sql_ident)) = (check.get("ref"), text("sql_ident")) else {
+            continue;
+        };
+        let args = check.get("args").cloned().unwrap_or_else(|| json!({}));
+        let (result, error) = match run_function_call(None, sql_ident, &args, text("pg_role")) {
+            Ok(v) => (Some(JsonB(v)), None),
+            Err(e) => (None, Some(e)),
+        };
+        BackgroundWorker::transaction(|| {
+            // Not recorded: the row is given up as unfinished after a while.
+            if !drop_privileges() {
+                pgrx::warning!("Allgres: check {} not recorded -- privilege drop failed", what);
+                return;
+            }
+            if let Err(e) = Spi::run_with_args(
+                "SELECT allgres_public.fn_complete_work_check($1, $2, $3)",
+                &[JsonB(what.clone()).into(), result.into(), error.into()],
+            ) {
+                pgrx::warning!("Allgres: fn_complete_work_check failed for {}: {}", what, e);
+            }
+        });
+    }
+    checks.len()
 }

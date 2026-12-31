@@ -345,6 +345,8 @@ it: read it and follow it. Reply with one JSON object only, one of:
 {"action":"create_agent","name":"...","system_prompt":"...","reason":"..."}
 {"action":"create_function","name":"...","description":"...","body":"...","param_schema":{...},"reason":"..."}
 {"action":"create_procedure","name":"...","content":"...","reason":"..."}
+Only when the task itself asks for a draft procedure, and then as it says:
+{"action":"draft_procedure","body":"...","steps":[...],"reason":"..."}
 Or, when the need is something outside the database (the web, a device, a
 company system), do not write anything: finish with final_answer that names the
 kind of MCP server to connect and says to open Connections, MCP servers.
@@ -580,6 +582,7 @@ SELECT pg_catalog.pg_extension_config_dump('allgres_private.api_connections', ''
 SELECT pg_catalog.pg_extension_config_dump('allgres_private.api_connection_secrets', '');
 SELECT pg_catalog.pg_extension_config_dump('allgres_private.procedures', '');
 SELECT pg_catalog.pg_extension_config_dump('allgres_private.procedure_history', '');
+SELECT pg_catalog.pg_extension_config_dump('allgres_private.procedure_steps', '');
 SELECT pg_catalog.pg_extension_config_dump('allgres_private.functions', '');
 SELECT pg_catalog.pg_extension_config_dump('allgres_private.procedure_function_bindings', '');
 SELECT pg_catalog.pg_extension_config_dump('allgres_private.schedules', '');

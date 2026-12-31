@@ -892,7 +892,7 @@ test('a chat started before the page has its list is kept when the list arrives 
   await page.waitForTimeout(3500);
   await expect(page.locator('#convInput')).toBeVisible();
   await expect(page.locator('#convList .convItem.primary')).toHaveCount(1);
-  await page.unroute('**/api/v1/rpc');
+  await page.unrouteAll({ behavior: 'wait' });
 });
 
 test('while an answer is on its way the button row offers Stop, send after the answer, and send now', async ({ page }) => {
@@ -936,7 +936,7 @@ test('while an answer is on its way the button row offers Stop, send after the a
   await expect.poll(() => seen.some(x => x.action === 'conv.stop')).toBe(true);
   await expect(page.locator('#convStop')).toBeHidden();
   await expect(page.locator('#convSend')).toHaveText('Send');
-  await page.unroute('**/api/v1/rpc');
+  await page.unrouteAll({ behavior: 'wait' });
 });
 
 test('one model is put on chosen agents at once, and can be the default for new agents', async ({ page }) => {

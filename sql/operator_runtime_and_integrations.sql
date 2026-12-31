@@ -127,7 +127,9 @@ CREATE OR REPLACE FUNCTION allgres_public.fn_create_schedule(
   p_max_runs int DEFAULT NULL,
   p_ends_at timestamptz DEFAULT NULL,
   p_start_at timestamptz DEFAULT NULL,
-  p_max_cost_usd numeric DEFAULT NULL
+  p_max_cost_usd numeric DEFAULT NULL,
+  p_procedure_id uuid DEFAULT NULL,
+  p_procedure_args jsonb DEFAULT NULL
 ) RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -155,11 +157,13 @@ BEGIN
     RAISE EXCEPTION 'max_cost_usd must be a positive number' USING ERRCODE = 'P0001';
   END IF;
 
+  PERFORM allgres_private.check_schedule_procedure(p_agent_id, p_procedure_id, p_procedure_args);
+
   INSERT INTO allgres_private.schedules
-    (name, agent_id, goal, interval_seconds, next_run_at, max_runs, ends_at, max_cost_usd)
+    (name, agent_id, goal, interval_seconds, next_run_at, max_runs, ends_at, max_cost_usd, procedure_id, procedure_args)
   VALUES
     (trim(p_name), p_agent_id, trim(p_goal), p_interval_seconds, COALESCE(p_start_at, now()),
-     p_max_runs, p_ends_at, p_max_cost_usd)
+     p_max_runs, p_ends_at, p_max_cost_usd, p_procedure_id, COALESCE(p_procedure_args, '{}'::jsonb))
   RETURNING schedule_id INTO v_id;
   PERFORM allgres_private.audit('schedules.create', jsonb_build_object(
     'schedule_id', v_id, 'name', trim(p_name), 'agent_id', p_agent_id, 'interval_seconds', p_interval_seconds
@@ -178,7 +182,10 @@ CREATE OR REPLACE FUNCTION allgres_public.fn_set_schedule(
   p_ends_at timestamptz DEFAULT NULL,
   p_clear_ends_at boolean DEFAULT false,
   p_max_cost_usd numeric DEFAULT NULL,
-  p_clear_max_cost_usd boolean DEFAULT false
+  p_clear_max_cost_usd boolean DEFAULT false,
+  p_procedure_id uuid DEFAULT NULL,
+  p_clear_procedure boolean DEFAULT false,
+  p_procedure_args jsonb DEFAULT NULL
 ) RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -198,8 +205,13 @@ BEGIN
     RAISE EXCEPTION 'max_cost_usd must be a positive number' USING ERRCODE = 'P0001';
   END IF;
 
+  PERFORM allgres_private.check_schedule_procedure(
+    s.agent_id, CASE WHEN NOT p_clear_procedure THEN p_procedure_id END, p_procedure_args);
+
   UPDATE allgres_private.schedules
   SET goal = COALESCE(NULLIF(p_goal, ''), goal),
+      procedure_id = CASE WHEN p_clear_procedure THEN NULL ELSE COALESCE(p_procedure_id, procedure_id) END,
+      procedure_args = COALESCE(p_procedure_args, procedure_args),
       interval_seconds = COALESCE(p_interval_seconds, interval_seconds),
       is_active = COALESCE(p_is_active, is_active),
       max_runs = CASE WHEN p_clear_max_runs THEN NULL ELSE COALESCE(p_max_runs, max_runs) END,
@@ -234,7 +246,7 @@ BEGIN
 END;
 $fn$;
 
--- The firing sweep, called from fn_pump every tick alongside fn_watchdog/
+-- The firing sweep, called by the worker (src/runtime_worker.rs) every tick between fn_watchdog and
 -- fn_dispatch_tasks -- entirely a poll against next_run_at, no external
 -- scheduler and nothing held in worker memory, so a restart between ticks
 -- loses nothing: the next tick just finds the same due row again. Always
@@ -255,10 +267,13 @@ DECLARE
 BEGIN
   PERFORM set_config('statement_timeout', '2000', true);
   FOR r IN
-    SELECT schedule_id, agent_id, goal, interval_seconds, max_runs, run_count, ends_at,
-           max_cost_usd, spent_cost_usd
-    FROM allgres_private.schedules
+    SELECT schedule_id, interval_seconds, max_runs, run_count, ends_at,
+           max_cost_usd, spent_cost_usd, next_run_at
+    FROM allgres_private.schedules sc
     WHERE is_active AND next_run_at <= now()
+      -- Its procedure was just edited: wait the moment its build takes.
+      AND NOT EXISTS (SELECT 1 FROM allgres_private.procedures p
+        WHERE p.procedure_id = sc.procedure_id AND p.is_active AND p.build_status IN ('pending', 'building'))
     FOR UPDATE SKIP LOCKED
   LOOP
     -- A stop condition reached between ticks (an operator lowering max_runs,
@@ -275,13 +290,13 @@ BEGIN
     END IF;
 
     BEGIN
-      v_created := allgres_public.fn_create_session(r.agent_id, r.goal, NULL, r.schedule_id);
+      v_created := allgres_private.fire_schedule(r.schedule_id, r.next_run_at);
     EXCEPTION WHEN others THEN
       -- The agent went inactive, or some other transient failure -- push
       -- next_run_at forward anyway so a permanently-broken schedule cannot
       -- spin every tick forever; the operator sees run_count stay behind
       -- what elapsed time would predict and can investigate.
-      RAISE WARNING 'fn_run_schedules: fn_create_session failed for schedule %: %', r.schedule_id, SQLERRM;
+      RAISE WARNING 'fn_run_schedules: firing failed for schedule %: %', r.schedule_id, SQLERRM;
       UPDATE allgres_private.schedules
       SET next_run_at = now() + make_interval(secs => r.interval_seconds),
           updated_at = now()
@@ -338,7 +353,12 @@ BEGIN
     RAISE EXCEPTION 'schedule has already reached a stop condition' USING ERRCODE = 'P0001';
   END IF;
 
-  v_created := allgres_public.fn_create_session(s.agent_id, s.goal, NULL, s.schedule_id);
+  IF EXISTS (SELECT 1 FROM allgres_private.procedures
+             WHERE procedure_id = s.procedure_id AND is_active AND build_status IN ('pending', 'building')) THEN
+    RAISE EXCEPTION 'the procedure is being built: try again in a moment' USING ERRCODE = 'P0001';
+  END IF;
+
+  v_created := allgres_private.fire_schedule(s.schedule_id, now());
 
   UPDATE allgres_private.schedules
   SET run_count = run_count + 1,
@@ -787,6 +807,11 @@ BEGIN
   END IF;
   IF p_body ~* '\ySET\s+(SESSION\s+)?ROLE\y' OR p_body ~* '\yRESET\s+ROLE\y' THEN
     RAISE EXCEPTION 'function body may not change role' USING ERRCODE = 'P0001';
+  END IF;
+  -- fn_infer stops a run with this error, which WHEN OTHERS does not catch; a
+  -- handler that names it would swallow the stop.
+  IF p_body ~* '\yWHEN\y[^;]*(\yASSERT_FAILURE\y|P0004)' THEN
+    RAISE EXCEPTION 'function body may not catch assert_failure: fn_infer uses it to pause the procedure' USING ERRCODE = 'P0001';
   END IF;
 END;
 $fn$;

@@ -9,7 +9,7 @@
 use crate::config::{bind_rpc_socket, configured_database, rpc_socket_path, socket_dir};
 use crate::outbound::{spawn_http_pool, OutboundJob, OutboundQueue, OUTBOUND_CANCEL_FLAGS};
 use crate::rpc::{handle_rpc_stream, valid_uuid};
-use crate::function_exec::{pump_function_builds, pump_function_calls};
+use crate::function_exec::{pump_function_builds, pump_function_calls, pump_work_checks};
 use crate::procedure_exec::{pump_procedure_builds, pump_procedure_calls};
 use crate::sandbox::pump_sql;
 use crate::truncate_utf8;
@@ -126,6 +126,10 @@ fn dispatch_and_claim(limit: usize) -> Value {
             &[(HTTP_TIMEOUT.as_secs() as i32 * 2).into()],
         ) {
             pgrx::warning!("Allgres: fn_watchdog failed: {}", e);
+        }
+        // Before dispatch, so a task a schedule creates now starts in this tick.
+        if let Err(e) = Spi::get_one::<JsonB>("SELECT allgres_public.fn_run_schedules()") {
+            pgrx::warning!("Allgres: fn_run_schedules failed: {}", e);
         }
         if let Err(e) = Spi::get_one::<JsonB>("SELECT allgres_public.fn_dispatch_tasks()") {
             pgrx::warning!("Allgres: fn_dispatch_tasks failed: {}", e);
@@ -255,6 +259,37 @@ fn submit_decision_ask_result(call_id: &str, status: i32, body: &str) {
             &[call_id.into(), status.into(), body.as_str().into()],
         ) {
             pgrx::warning!("Allgres: fn_complete_decision_ask failed for call {}: {}", call_id, e);
+        }
+    });
+}
+
+/// Questions of a trial of models for a procedure's step (sql/step_trials.sql).
+fn claim_step_trial_jobs() -> Value {
+    BackgroundWorker::transaction(|| {
+        if !drop_privileges() {
+            return json!({ "count": 0, "calls": [] });
+        }
+        Spi::get_one::<JsonB>("SELECT allgres_public.fn_claim_step_trials()")
+            .ok()
+            .flatten()
+            .map(|j| j.0)
+            .unwrap_or_else(|| json!({ "count": 0, "calls": [] }))
+    })
+}
+
+/// A failed privilege drop leaves the row in flight; a later claim asks again.
+fn submit_step_trial_result(call_id: &str, status: i32, body: &str) {
+    let body = truncate_utf8(&body.replace('\0', ""), MAX_RESPONSE_BYTES).to_string();
+    BackgroundWorker::transaction(|| {
+        if !drop_privileges() {
+            pgrx::warning!("Allgres: skipping fn_complete_step_trial for {} -- privilege drop failed", call_id);
+            return;
+        }
+        if let Err(e) = Spi::run_with_args(
+            "SELECT allgres_public.fn_complete_step_trial($1::uuid, $2, $3)",
+            &[call_id.into(), status.into(), body.as_str().into()],
+        ) {
+            pgrx::warning!("Allgres: fn_complete_step_trial failed for {}: {}", call_id, e);
         }
     });
 }
@@ -489,6 +524,7 @@ pub extern "C-unwind" fn allgres_runtime_main(_arg: pg_sys::Datum) {
                         OutboundQueue::McpProbe => submit_mcp_probe_result(&r.call_id, r.status, &r.body),
                         OutboundQueue::McpOauth => submit_mcp_oauth_result(&r.call_id, r.status, &r.body),
                         OutboundQueue::DecisionAsk => submit_decision_ask_result(&r.call_id, r.status, &r.body),
+                        OutboundQueue::StepTrial => submit_step_trial_result(&r.call_id, r.status, &r.body),
                     }
                 }
                 Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => break,
@@ -678,6 +714,26 @@ pub extern "C-unwind" fn allgres_runtime_main(_arg: pg_sys::Datum) {
             }
         }
 
+        // 3h. Trials of models for a step. Last, and only when at least half of
+        // the pool is free: a trial must not hold up real work.
+        if ready && in_flight < HTTP_THREADS / 2 {
+            let claimed = claim_step_trial_jobs();
+            if let Some(calls) = claimed.get("calls").and_then(Value::as_array) {
+                for call in calls {
+                    let Some(id) = call.get("call_id").and_then(Value::as_str) else { continue };
+                    if !valid_uuid(id) {
+                        continue;
+                    }
+                    let job = OutboundJob { call_id: id.to_string(), queue: OutboundQueue::StepTrial, call: call.clone() };
+                    if jobs.send(job).is_err() {
+                        break;
+                    }
+                    in_flight += 1;
+                    queued += 1;
+                }
+            }
+        }
+
         // 4. Sandboxed SQL.  This has to run right here on the SPI thread (see
         // the module doc comment), so it is claimed and executed one call at a
         // time rather than handed to the HTTP pool.
@@ -689,7 +745,7 @@ pub extern "C-unwind" fn allgres_runtime_main(_arg: pg_sys::Datum) {
         // role) needs the exact same top-level SPI access sandboxed SQL
         // does, for the exact same reason, so both also run right here
         // rather than on the HTTP pool.
-        let functions_ran = if ready { pump_function_builds() + pump_function_calls() } else { 0 };
+        let functions_ran = if ready { pump_function_builds() + pump_function_calls() + pump_work_checks() } else { 0 };
 
         // 6. Real PL/pgSQL Procedures (src/procedure_exec.rs) -- same tier,
         // same reasoning, just CALL instead of SELECT.

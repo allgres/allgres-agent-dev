@@ -82,6 +82,8 @@ RETURNS jsonb LANGUAGE sql STABLE SET search_path = allgres_private, pg_temp AS 
   SELECT jsonb_build_object(
     'procedure', (SELECT to_jsonb(p) FROM procedures p
       WHERE p_queue = 'procedure_calls' AND p.procedure_id = (p_request->>'procedure_id')::uuid),
+    'steps', COALESCE((SELECT jsonb_agg(to_jsonb(s) - ARRAY['assigned', 'assigned_at'] ORDER BY s.step) FROM procedure_steps s
+      WHERE p_queue = 'procedure_calls' AND s.procedure_id = (p_request->>'procedure_id')::uuid), '[]'::jsonb),
     'functions', COALESCE((SELECT jsonb_agg(to_jsonb(f) ORDER BY f.function_id)
       FROM functions f WHERE
         (p_queue = 'function_calls' AND f.function_id = (p_request->>'function_id')::uuid)
@@ -223,8 +225,10 @@ BEGIN
     v_action := 'run_procedure';
     SELECT * INTO pr FROM allgres_private.procedures WHERE procedure_id = (q->>'procedure_id')::uuid;
     v_resource := pr.name;
+    -- A draft being tried is run for its schedule's agent, which has no permission for it yet.
     IF NOT COALESCE(pr.is_active AND pr.build_status = 'built'
-      AND allgres_private.agent_has_permission(t.agent_id, 'procedure', pr.name), false) THEN
+      AND (allgres_private.agent_has_permission(t.agent_id, 'procedure', pr.name)
+        OR EXISTS (SELECT 1 FROM allgres_private.procedure_draft_tasks d WHERE d.task_id = t.task_id AND NOT d.writer)), false) THEN
       v_reason := 'procedure_not_permitted';
     END IF;
   ELSIF p_queue = 'function_calls' OR q->>'kind' IN ('function', 'mcp') THEN

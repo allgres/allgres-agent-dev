@@ -17,13 +17,15 @@ env:
   CARGO_TERM_COLOR: always
   PGRX_VERSION: "0.19.2"
 
+# Pinned: on ubuntu-latest (26.04) the pinned Playwright has no browser and
+# installing PostgreSQL creates no 'main' cluster.
 jobs:
   native-matrix:
     strategy:
       fail-fast: false
       matrix:
         pg: [16, 17, 18]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # v1 (stable)
@@ -111,6 +113,11 @@ jobs:
           sudo -u postgres psql -p "$PGPORT" -d postgres -v ON_ERROR_STOP=1 -f tests/execution_safety.sql
           sudo -u postgres psql -p "$PGPORT" -d postgres -v ON_ERROR_STOP=1 -f tests/execution_safety_worker.sql
           sudo -u postgres psql -p "$PGPORT" -d postgres -v ON_ERROR_STOP=1 -f tests/e2e_mock.sql
+          sudo -u postgres psql -p "$PGPORT" -d postgres -v ON_ERROR_STOP=1 -f tests/procedure_infer_e2e.sql
+          sudo -u postgres psql -p "$PGPORT" -d postgres -v ON_ERROR_STOP=1 -f tests/procedure_schedule_e2e.sql
+          sudo -u postgres psql -p "$PGPORT" -d postgres -v ON_ERROR_STOP=1 -f tests/work_kinds_e2e.sql
+          sudo -u postgres psql -p "$PGPORT" -d postgres -v ON_ERROR_STOP=1 -f tests/step_trials_e2e.sql
+          sudo -u postgres psql -p "$PGPORT" -d postgres -v ON_ERROR_STOP=1 -f tests/procedure_drafts_e2e.sql
           sudo -u postgres psql -p "$PGPORT" -d postgres -v ON_ERROR_STOP=1 -f tests/mcp_e2e.sql
           sudo -u postgres psql -p "$PGPORT" -d postgres -v ON_ERROR_STOP=1 -f tests/delegation_e2e.sql
           sudo -u postgres psql -p "$PGPORT" -d postgres -v ON_ERROR_STOP=1 -f tests/capability_governance.sql
@@ -120,7 +127,7 @@ jobs:
         run: sudo tail -n 300 /var/log/postgresql/postgresql-${{ matrix.pg }}-main.log || true
 
   docker-smoke:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: docker compose build + smoke
@@ -132,7 +139,7 @@ jobs:
         run: docker compose logs --no-color allgres | tail -300 || true
 
   cnpg-image-build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build CNPG extension image without publishing
@@ -149,7 +156,7 @@ jobs:
   canvas-bundle:
     # web/canvas.html is committed so building the extension never needs
     # Node.js; this keeps it from drifting from web/canvas/src.
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
@@ -163,7 +170,7 @@ jobs:
         run: git diff --exit-code -- web/canvas.html
 
   browser-role-navigation:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
@@ -191,7 +198,7 @@ jobs:
   # error, a layout slip or an untranslated word. Not required to pass yet: it is
   # new, and what it finds is read before it blocks anything.
   browser-crawler:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     continue-on-error: true
     strategy:
       fail-fast: false
@@ -221,7 +228,7 @@ jobs:
         run: docker compose down -v
 
   rpm-build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     container: fedora:43
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -229,7 +236,7 @@ jobs:
         run: sh packaging/rpm/verify-fedora.sh
 
   fault-injection-drill:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # v1 (stable)
@@ -288,7 +295,7 @@ jobs:
         run: sudo tail -n 300 /var/log/postgresql/postgresql-16-main.log || true
 
   makefile-smoke:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

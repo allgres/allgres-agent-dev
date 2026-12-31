@@ -32,13 +32,14 @@ stops being reachable without losing its history. Running a `body` with
 `run_procedure` requires that exact same grant — there is no separate
 permission to run one versus merely read its description.
 
-Deliberately not in this slice: no agent-authored procedures yet — an
-operator is the only one who can create, edit, or roll one back today
-(unlike a plpgsql Function, which any agent may also author itself — see
-[Functions](#functions) below). Letting an agent *propose* a new or
-improved procedure (through the same admin_approval/self_approve/auto
-autonomy-level flow `propose_change` already gives an agent for its own
-policy) is real future work, not done here.
+An agent cannot change a procedure by itself. The creator can propose a
+content-only one ([creator](creator.md)), and it writes the body for a schedule's
+work when an administrator asks for it, which is tried before a person approves
+it ([Turn it into a procedure](work-kinds.md#turn-it-into-a-procedure)).
+
+**Read only** in the editor (`read_only` in `procedures.update`) runs the body in
+a read-only transaction. It is off for a procedure a person writes and on for one
+the creator wrote.
 
 ## Functions
 
@@ -150,7 +151,7 @@ this way: the queue and `SET ROLE` only exist to get *into* the
 role-scoped session in the first place, not for every statement run once
 inside it. This also means the body can only call something synchronous
 directly as a nested statement — another plpgsql Function, ordinary SQL,
-or `allgres_private.fn_llm_complete` (below) — never an `http_get`/
+or a model step with `allgres_private.fn_infer` (below) — never an `http_get`/
 `http_request`/`mcp_call` Function, which requires an outbound HTTP round
 trip a single blocking procedure call cannot wait on; that capability
 remains future work. The result comes back once, as a `procedure_result`
@@ -162,7 +163,148 @@ agent's role has no grant on failed with the identical genuine
 `permission denied` a plpgsql Function would (see KNOWN_ISSUES.md's Phase
 3c entry).
 
+### Model steps: `fn_infer`
+
+A body asks a model for one thing at a time, by the name of a **step**:
+
+```sql
+DECLARE v_kind jsonb; v_title jsonb;
+BEGIN
+  v_kind := allgres_private.fn_infer('classify', p_args->'text');
+  v_title := allgres_private.fn_infer('title', jsonb_build_object('text', p_args->'text', 'kind', v_kind));
+  INSERT INTO public.tickets (kind, title) VALUES (v_kind->>'category', v_title #>> '{}');
+  p_result := jsonb_build_object('ok', true);
+END
+```
+
+What a step asks is kept outside the body, under **Model steps** in the
+procedure's editor (or `procedures.steps.save` / `fn_set_procedure_step`):
+
+| | |
+|---|---|
+| Instructions | What to do with the input. The input itself is passed as data, not as instructions. |
+| Answer format | Blank for any text; `{"type":"text","one_of":["yes","no"],"max_length":80}`; or `{"type":"object","fields":{"category":{"type":"string","one_of":["bug","question"]},"note":{"type":"string","optional":true}}}`. Field types: string, number, boolean, array, object. |
+| Check function | Optional: a PL/pgSQL function that judges each answer before the run goes on. See below. |
+| Different inputs in one run | 4 unless changed: the first, and three more if the data changed while the run waited. Raise it for a step inside a loop. One run asks models at most 100 times. |
+| Model | The cheaper model a trial found, if any (below); else its own provider and model, if set; else the procedure's model override; else the model the task runs on. |
+
+`fn_infer` always returns `jsonb`; a text answer is a JSON string, so read it
+with `v #>> '{}'`. An answer that does not fit the format is asked again with
+the reason, as is a failed or lost request, three attempts in all. After that
+(or at once for something asking again cannot fix, such as a refused key or no
+model set) `fn_infer` raises an ordinary error the body may catch.
+
+**The body runs more than once.** At a step without an answer the body stops,
+everything it wrote is rolled back, and the model is asked in the background
+like any other model call. When the answer is stored the body runs again from
+the top and passes that step at once. So:
+
+- while a model thinks, the worker does other work, and the 60-second limit
+  counts only the body's own time;
+- writes to the database are there once, from the last run;
+- a value that differs on every run (the current time, a random number) must
+  not be part of a step's input: pass it in `p_args` instead;
+- `EXCEPTION WHEN OTHERS` does not catch the stop, and a body that names
+  `assert_failure` in a handler is refused, because it would;
+- after a database restart the stored answers are used again.
+
+Tokens and cost are on each call's `outbound_calls` row (`kind = 'infer'`,
+with the step's name), count toward the budget of the schedule that started the
+work, and are added up per step in the editor. A person's approval of a run
+covers its steps as they were: changing one asks again. Steps belong to the
+procedure the agent runs; a procedure called from inside it uses that one's.
+
+#### Checking a step's answer
+
+The check function gets `{"step", "input", "answer", "expected"}` in `p_args`
+and returns `{"pass": true, "reason": "..."}`. `expected` is the right answer
+when a person gave one (in a trial), else null. It runs as the agent that runs
+the procedure, read-only, for at most 5 seconds. A refused answer is asked again
+with the reason, within the same three attempts. A check that breaks or cannot
+tell stops nothing: the run goes on with the answer.
+
+#### A cheaper model for a step
+
+**Cheaper model** beside a step (in the procedure's editor, or in the
+[kind of work](work-kinds.md) of a schedule that runs the procedure) opens its
+page.
+
+1. **Cases.** Each answered step leaves its input and answer there. Mark them
+   right or wrong, with the right answer, or add your own. A case can be used
+   when its right answer is known, or when the step has a check function. The
+   newest 200 unjudged ones are kept; deleting a run deletes its cases.
+2. **Start.** Choose the models, the number of cases (30 unless changed, at
+   least 5) and the budget ($1 unless changed). **No other model is asked before
+   this.** The inputs of the cases then go to the providers of these models. A
+   model needs a price, must be allowed for the agent, and must be cheaper than
+   the original one for this step's usual number of tokens.
+3. **The trial.** The original model answers first. If it gets a case wrong, the
+   trial ends: the right answers or the instructions are in doubt. Then the others
+   follow, from the cheapest up. One wrong answer ends a model's turn, and the first
+   to get every case right is assigned to the step. Home says when it is over.
+
+An answer is right when it fits the format and the check function passes it;
+without one, when it equals the right answer (every field of the format, for an
+object). Free text is never written the same way twice, so such a step needs a
+check function.
+
+At work, an assigned model gets one answer. If it does not fit or does not pass,
+the **original** model answers that step; the steps before it are not asked
+again. Models between the two were never proven, so they are not used. An agent
+that may not use the assigned model, or a model that is switched off, also means
+the original one.
+
+**Go back to the original model** undoes the assignment. So does any change of
+the step's instructions, format, check function or model, which also stops a
+running trial. Trial calls are at most two at a time, are not part of any run,
+schedule budget or statistic, and go on after a restart.
+
+30 right out of 30 means a model is right at least 9 times in 10 (95%
+confidence); 5 out of 5 only says at least 55%.
+
+### Handing over: `{"fallback": true}`
+
+A body that meets something it was not written for should not guess. It ends
+with
+
+```sql
+p_result := jsonb_build_object('fallback', true, 'reason', 'unknown region: ' || v_region);
+RETURN;
+```
+
+and everything it wrote is rolled back, exactly as after an error. When an
+agent ran the procedure, the agent gets the reason and goes on another way.
+When a schedule ran it (next), the schedule's agent takes the work over.
+
+### Run from a schedule
+
+A schedule can do its work with a procedure instead of its agent (**Do it with**
+in the schedule's form, or `procedure_id` and `procedure_args` in
+`schedules.create`/`schedules.update`). No agent turn is spent; only model steps
+call a model. The run is still a session of the schedule's agent, so its
+permissions, execution rules, approvals and `max_concurrent_tasks` apply, and it
+is seen in Activity like any other. The agent must have the permission for the
+procedure when the schedule is saved.
+
+- `p_args` is the schedule's arguments plus `scheduled_at`, the time the run was
+  due. Use that instead of `now()` in a model step's input.
+- The answer of the run is `p_result->>'answer'`, or the whole result as text.
+- **If the procedure cannot do it** (it falls back, raises an error, or never
+  finishes) its writes are undone and the agent goes on in the same task: it
+  gets the schedule's goal, the reason, and the answers the model steps already
+  gave. So keep the goal written for the agent. The Schedules page shows the
+  reason of the last run that was handed over.
+- The agent also does the work when the procedure is switched off, failed to
+  build, or may no longer be run by the agent. While an edited procedure is
+  being built, the run waits.
+- A rule that denies the procedure, or a person who rejects its approval, ends
+  the run: it is not handed over.
+
 ### A Procedure body's own `call_llm`-style helper: `fn_llm_complete`
+
+**Use `fn_infer` in new procedures.** This older helper keeps the whole worker
+waiting for the model (other tasks and the dashboard included) and records no
+cost. It stays for procedures that already use it.
 
 A Procedure body can ask an LLM something mid-pipeline, synchronously,
 with `p_result := allgres_private.fn_llm_complete(p_messages, p_llm_config)`
@@ -196,7 +338,7 @@ capability, now real code as well as a description; a **Function** is one
 operation inside it — fixed for `http_get`, a real role-scoped PL/pgSQL
 body for `plpgsql`, one remote tool call for `mcp_call`. A Procedure body
 may only call something synchronous this way (another `plpgsql` Function,
-ordinary SQL, or `fn_llm_complete`) — an `http_get`/`http_request`/
+ordinary SQL, or `fn_llm_complete`) or a model step — an `http_get`/`http_request`/
 `mcp_call` Function needs a real outbound HTTP round trip, which a single
 blocking `CALL` cannot wait on; that remains future work (see the v2
 redesign notes in KNOWN_ISSUES.md).

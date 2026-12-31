@@ -20,7 +20,7 @@ async function login(page, username, password) {
   await page.locator('#liGo').click();
   await expect(page.locator('#whoami')).toContainText(username);
 }
-const HUB = { Chat: ['Chat', 'Chat'], Agents: ['Agents'], 'Models & prices': ['Connections', 'Models & prices'] };
+const HUB = { Chat: ['Chat', 'Chat'], Agents: ['Agents'], Activity: ['Activity', 'Activity'], Schedules: ['Activity', 'Schedules'], 'Kinds of work': ['Kinds of work'], 'Models & prices': ['Connections', 'Models & prices'] };
 async function go(page, label) {
   const [nav, tab] = HUB[label] || [label];
   await page.locator('#nav').getByRole('button', { name: nav, exact: true }).click();
@@ -216,4 +216,310 @@ test('an archived chat leaves the list and takes no more messages', async ({ pag
   expect(listed).not.toContain(id);
   const sent = await api(page, { action: 'conv.send', conversation_id: id, message: 'still there?' });
   expect(sent.ok).toBe(false);
+});
+
+test('a model step added to a procedure is asked, answered and counted', async ({ page }) => {
+  test.setTimeout(90000);
+  const S = Date.now().toString(36);
+  await login(page, 'ui_admin', 'ui-admin-password');
+  await seed(page);
+  const name = 'fx_triage_' + S;
+  // The result carries "proposal_id" because that is what makes the mock stop repeating its action.
+  need(await api(page, { action: 'procedures.create', name, content: 'Triage a message.',
+    body: `BEGIN p_result := jsonb_build_object('proposal_id', 'none', 'kind', allgres_private.fn_infer('classify', p_args->'text')->>'category'); END` }));
+  const open = async () => page.locator(`.editProc[data-id="${(await api(page, { action: 'procedures.list' })).procedures.find(p => p.name === name).procedure_id}"]`).click();
+  await go(page, 'Abilities');
+  await open();
+  await page.locator('#stepAdd').click();
+  await page.locator('#stName').fill('classify');
+  await page.locator('#stText').fill('Classify the message.\nMOCK_ACTION: {"category":"bug"}');
+  await page.locator('#stFormat').fill('{"type":"object"');
+  await page.locator('#stSave').click();
+  await expect(page.locator('body')).toContainText('The answer format is not valid JSON.');
+  await page.locator('#stFormat').fill('{"type":"object","fields":{"category":{"type":"string","one_of":["bug","question"]}}}');
+  await page.locator('#stSave').click();
+  await expect(page.locator('#pcSteps')).toContainText('Calls: 0');
+  await page.locator('#closeM').click();
+
+  const agent = await makeAgent(page, 'fx_triager_' + S, `MOCK_ACTION: {"action":"run_procedure","procedure":"${name}","args":{"text":"it crashes"}}`);
+  need(await api(page, { action: 'permissions.grant', agent_id: agent, type: 'procedure', ref: name }));
+  await expect.poll(async () => (await api(page, { action: 'procedures.list' })).procedures.find(p => p.name === name).build_status, { timeout: 15000 }).toBe('built');
+  const run = need(await api(page, { action: 'run', agent_id: agent, goal: 'triage ' + S }));
+  const s = await finished(page, run.session_id);
+  expect(JSON.stringify(s)).toMatch(/"kind":\s*"bug"/);
+  await open();
+  await expect(page.locator('#pcSteps')).toContainText('Calls: 1');
+});
+
+test('a schedule set to a procedure runs it without the agent, and says when the agent took over', async ({ page }) => {
+  test.setTimeout(90000);
+  const S = Date.now().toString(36);
+  await login(page, 'ui_admin', 'ui-admin-password');
+  await seed(page);
+  const agent = await makeAgent(page, 'fx_sched' + S, 'Answers briefly.');
+  const name = 'fx_daily_' + S;
+  const id = need(await api(page, { action: 'procedures.create', name, content: 'Daily numbers.',
+    body: "BEGIN IF p_args->>'region' = 'mars' THEN p_result := '{\"fallback\":true,\"reason\":\"unknown region\"}'; ELSE p_result := '{\"answer\":\"12 orders\"}'; END IF; END" })).procedure_id;
+  await expect.poll(async () => (await api(page, { action: 'procedures.get', procedure_id: id })).procedure.build_status, { timeout: 20000 }).toBe('built');
+  need(await api(page, { action: 'permissions.grant', agent_id: agent, type: 'procedure', ref: name }));
+
+  await go(page, 'Schedules');
+  await page.locator('#newSched').click();
+  await page.locator('#nscName').fill('fx-daily-' + S);
+  await page.locator('#nscAgent').selectOption(agent);
+  await page.locator('#nscGoal').fill('Report the orders of the day.');
+  await expect(page.locator('#scArgs')).toBeHidden();
+  await page.locator('#scProc').selectOption(id);
+  await page.locator('#scArgs').fill('{"region":"seoul"}');
+  await page.locator('#saveNewSched').click();
+  const row = page.locator('#view tr', { hasText: 'fx-daily-' + S });
+  await expect(row).toContainText('Procedure: ' + name);
+  const get = async () => (await api(page, { action: 'schedules.list' })).schedules.find(s => s.name === 'fx-daily-' + S);
+  const run = async () => { const s = await get(); return s.last_session_id ? (await api(page, { action: 'sessions.get', session_id: s.last_session_id })) : null; };
+  // It is due at once, and nobody presses anything.
+  await expect.poll(async () => JSON.stringify(await run()), { timeout: 30000 }).toContain('12 orders');
+
+  await row.getByRole('button', { name: 'Edit' }).click();
+  await page.locator('#scArgs').fill('{"region":"mars"}');
+  await page.locator('#saveSched').click();
+  await expect.poll(async () => (await get()).procedure_args.region).toBe('mars');
+  await row.getByRole('button', { name: 'Run now' }).click();
+  await expect.poll(async () => { const s = await get(); return s.last_handover; }, { timeout: 30000 }).toBe('unknown region');
+  await go(page, 'Activity');
+  await go(page, 'Schedules');
+  await expect(row).toContainText('The agent took over the last run: unknown region');
+});
+
+test('a new chat is not covered by a room that finishes loading late', async ({ page }) => {
+  const S = Date.now().toString(36);
+  await login(page, 'ui_admin', 'ui-admin-password');
+  await seed(page);
+  need(await api(page, { action: 'rooms.create', name: 'fx-late-room' + S }));
+  await go(page, 'Chat');
+  await expect(page.locator('#convList .convItem', { hasText: 'fx-late-room' + S })).toBeVisible();
+  await page.route('**/api/v1/rpc', async route => {
+    if (route.request().postDataJSON().action === 'rooms.get') await new Promise(r => setTimeout(r, 2000));
+    return route.continue();
+  });
+  await page.locator('#convList .convItem', { hasText: 'fx-late-room' + S }).click();
+  await page.locator('#convNew').click();
+  await expect(page.locator('#convInput')).toBeVisible();
+  await page.waitForTimeout(3000);
+  await expect(page.locator('#convInput')).toBeVisible();
+  await page.unrouteAll({ behavior: 'wait' });
+});
+
+test('a conversation picked while a new chat is still being made stays', async ({ page }) => {
+  const S = Date.now().toString(36);
+  await login(page, 'ui_admin', 'ui-admin-password');
+  await seed(page);
+  const agent = await makeAgent(page, 'fx_pick' + S, 'Answers briefly.');
+  const old = need(await api(page, { action: 'conv.new', agent_id: agent })).conversation_id;
+  await go(page, 'Chat');
+  const item = page.locator(`#convList .convItem[data-id="${old}"]`);
+  await expect(item).toBeVisible();
+  await expect(page.locator('#convInput')).toBeVisible();
+  let made = false;
+  await page.route('**/api/v1/rpc', async route => {
+    if (route.request().postDataJSON().action !== 'conv.new') return route.continue();
+    await new Promise(r => setTimeout(r, 1500));
+    await route.continue();
+    made = true;
+  });
+  await page.locator('#convNew').click();
+  await item.click();
+  await expect.poll(() => made, { timeout: 10000 }).toBe(true);
+  await page.waitForTimeout(1500);
+  await expect(item).toHaveClass(/primary/);
+  await expect(page.locator('#convInput')).toHaveAttribute('placeholder', new RegExp('fx_pick' + S));
+  await page.unrouteAll({ behavior: 'wait' });
+});
+
+test('a schedule is registered as a kind of work, judged by a check and by a person, and its steps are read', async ({ page }) => {
+  test.setTimeout(90000);
+  const S = Date.now().toString(36);
+  await login(page, 'ui_admin', 'ui-admin-password');
+  await seed(page);
+  const agent = await makeAgent(page, 'fx_work' + S, 'Answers briefly.');
+  const fn = need(await api(page, { action: 'functions.create', name: 'fx_check_' + S, description: 'check', handler: 'plpgsql',
+    body: "BEGIN RETURN jsonb_build_object('pass', false, 'reason', 'too short: ' || length(p_args->>'answer')); END;" })).function_id;
+  const sched = need(await api(page, { action: 'schedules.create', name: 'fx-work-' + S, agent_id: agent, goal: 'Say how the day went.', interval_seconds: 86400 })).schedule_id;
+  const list = async () => (await api(page, { action: 'work.list' })).kinds.find(k => k.name === 'fx-work-' + S);
+
+  // From the schedule to its kind of work, which takes in the runs it already has.
+  for (let i = 0; i < 4; i++) need(await api(page, { action: 'schedules.run_now', schedule_id: sched }));
+  await expect.poll(async () => (await api(page, { action: 'schedules.list' })).schedules.find(s => s.schedule_id === sched).run_count, { timeout: 20000 }).toBe(5);
+  await go(page, 'Schedules');
+  await page.locator('#view tr', { hasText: 'fx-work-' + S }).getByRole('button', { name: 'Analyze' }).click();
+  await expect(page.locator('#wkEdit')).toBeVisible();
+  await expect.poll(async () => (await list()).open, { timeout: 30000 }).toBe(5);
+  await go(page, 'Activity');
+  await go(page, 'Kinds of work');
+  const row = page.locator('#view tr', { hasText: 'fx-work-' + S });
+  await expect(row).toContainText('Part code, part model');
+  await row.getByRole('button', { name: 'Open' }).click();
+  await expect(page.locator('#wkShape')).toContainText('Give the answer');
+
+  // A person's word, and changing it.
+  const first = page.locator('[data-task]').first();
+  await first.getByRole('button', { name: 'Right', exact: true }).click();
+  await expect(first.locator('.status')).toHaveText('right');
+  expect((await list()).passed).toBe(1);
+  await first.getByRole('button', { name: 'Wrong', exact: true }).click();
+  await page.locator('#wkExpected').fill('It went well.');
+  await page.locator('#wkWrongGo').click();
+  await expect(first.locator('.status')).toHaveText('wrong');
+  await expect(first).toContainText('Right answer: It went well.');
+  expect((await list()).failed).toBe(1);
+
+  // A check function judges only what finishes from now on.
+  await page.locator('#wkEdit').click();
+  await page.locator('#wkCheck').selectOption(fn);
+  await page.locator('#wkSave').click();
+  await expect(page.locator('#modal')).toBeHidden();
+  need(await api(page, { action: 'schedules.run_now', schedule_id: sched }));
+  await expect.poll(async () => (await list()).failed, { timeout: 30000 }).toBe(2);
+  expect((await list()).open).toBe(4);
+  await go(page, 'Activity');
+  await go(page, 'Kinds of work');
+  await row.getByRole('button', { name: 'Open' }).click();
+  await expect(page.locator('[data-task]').first()).toContainText('Check: too short');
+
+  // What the agent answered is shown as it is, even when it is a word the page would translate.
+  await page.evaluate(async () => { PREFS.lang = 'ko'; await setUiLang('ko', false); document.querySelector('.wkAnswer').parentElement.insertAdjacentHTML('beforeend', '<div class="wkProbe"><b translate="no">none</b><i>none</i></div>'); });
+  await expect(page.locator('.wkProbe i')).toHaveText('없음');
+  await expect(page.locator('.wkProbe b')).toHaveText('none');
+  await expect(page.locator('.wkAnswer').first()).toHaveAttribute('translate', 'no');
+});
+
+test('a cheaper model is found for a step: nothing is asked before Start, the right one is assigned and can be undone', async ({ page }) => {
+  test.setTimeout(120000);
+  const S = Date.now().toString(36);
+  await login(page, 'ui_admin', 'ui-admin-password');
+  await seed(page);
+  // Three models at the mock, which answers by the name of the model asked.
+  const prov = 'fx_steps' + S;
+  const provider_id = need(await api(page, { action: 'provider.create', name: prov, kind: 'openai_compat', base_url: baseURL + '/mock', allow_private_network: true })).provider_id;
+  for (const [model, price] of [['fx-large', 0.01], ['fx-medium', 0.002], ['fx-small', 0.001]]) {
+    need(await api(page, { action: 'models.registry_add', provider: prov, model }));
+    need(await api(page, { action: 'model_prices.set', provider_id, model, input_price_per_1k: price, output_price_per_1k: price }));
+  }
+  need(await api(page, { action: 'agents.create', name: 'fx_step' + S, system_prompt: 'Works.', llm_config: { provider: prov, model: 'fx-large' }, is_active: true }));
+  const agent = (await api(page, { action: 'agents.list' })).agents.find(x => x.name === 'fx_step' + S).agent_id;
+  const name = 'fx_steps_' + S;
+  const id = need(await api(page, { action: 'procedures.create', name, content: 'classifies', body: "BEGIN p_result := jsonb_build_object('answer', allgres_private.fn_infer('classify', p_args->'text')); END;" })).procedure_id;
+  need(await api(page, { action: 'procedures.steps.save', procedure_id: id, step: 'classify', instructions: 'Classify.\nMOCK_BY_MODEL: {"fx-small": "wish", "fx-medium": "bug", "fx-large": "bug"}', answer_format: { type: 'text', one_of: ['bug', 'wish'] } }));
+  need(await api(page, { action: 'permissions.grant', agent_id: agent, type: 'procedure', ref: name }));
+  await expect.poll(async () => (await api(page, { action: 'procedures.get', procedure_id: id })).procedure?.build_status, { timeout: 20000 }).toBe('built');
+  const sched = need(await api(page, { action: 'schedules.create', name: 'fx-steps-' + S, agent_id: agent, goal: 'Classify it.', interval_seconds: 86400, procedure_id: id, procedure_args: { text: 'It crashes' } })).schedule_id;
+  const step = () => api(page, { action: 'procedures.steps.get', procedure_id: id, step: 'classify' });
+  await expect.poll(async () => (await step()).cases.length, { timeout: 30000 }).toBe(1);
+
+  // From the schedule's kind of work to its step.
+  await go(page, 'Schedules');
+  await page.locator('#view tr', { hasText: 'fx-steps-' + S }).getByRole('button', { name: 'Analyze' }).click();
+  await page.locator('#wkSteps .wkStep').click();
+  await expect(page.locator('#stNow')).toHaveText('fx-large');
+  await expect(page.locator('#stFew')).toBeVisible();
+  await page.locator('.stRight').click();
+  await expect(page.locator('[data-case] .status')).toHaveText('right');
+  for (let i = 1; i <= 4; i++) {
+    await page.locator('#stAddCase').click();
+    await page.locator('#csInput').fill('It breaks ' + i);
+    await page.locator('#csExpected').fill(i === 1 ? 'nonsense' : 'bug');
+    await page.locator('#csSave').click();
+    if (i === 1) {
+      await expect(page.locator('#toast')).toContainText('does not fit');
+      await page.locator('#csExpected').fill('bug');
+      await page.locator('#csSave').click();
+    }
+    await expect(page.locator('[data-case]')).toHaveCount(i + 1);
+  }
+
+  // The dearer and the unpriced cannot be chosen; nothing was tried yet.
+  expect((await step()).trials).toEqual([]);
+  for (const m of ['fx-small', 'fx-medium']) await page.locator('tr', { hasText: prov + ' / ' + m }).locator('.stCand').check();
+  await page.locator('#stStart').click();
+  await expect(page.locator('#stTrial')).toHaveAttribute('data-status', 'assigned', { timeout: 40000 });
+  await expect(page.locator('#stTrial [data-model="fx-small"] .status')).toHaveText('wrong');
+  await expect(page.locator('#stTrial [data-model="fx-medium"]')).toContainText('5 of 5');
+  await expect(page.locator('#stNow')).toHaveText('fx-medium');
+  // The next run uses it.
+  need(await api(page, { action: 'schedules.run_now', schedule_id: sched }));
+  await expect.poll(async () => (await api(page, { action: 'procedures.get', procedure_id: id })).steps[0].calls, { timeout: 30000 }).toBe(2);
+  await page.locator('#stUndo').click();
+  await expect(page.locator('#stNow')).toHaveText('fx-large');
+  await expect(page.locator('#stUndo')).toHaveCount(0);
+});
+
+test('a schedule\'s work is turned into a procedure: written by the creator, tried, judged, approved, and then no agent takes a turn', async ({ page }) => {
+  test.setTimeout(150000);
+  const S = Date.now().toString(36);
+  await login(page, 'ui_admin', 'ui-admin-password');
+  await seed(page);
+  // A provider of its own: another test sets a high price on the shared one, which would use up the budget.
+  const prov = 'fx_drafts' + S;
+  need(await api(page, { action: 'provider.create', name: prov, kind: 'openai_compat', base_url: baseURL + '/mock', allow_private_network: true }));
+  need(await api(page, { action: 'agents.create', name: 'fx_draft' + S, system_prompt: 'MOCK_SCRIPT: all is well', llm_config: { provider: prov, model: 'allgres-mock' }, is_active: true }));
+  const agent = (await api(page, { action: 'agents.list' })).agents.find(x => x.name === 'fx_draft' + S).agent_id;
+  const name = 'fx-draft-' + S;
+  const sched = need(await api(page, { action: 'schedules.create', name, agent_id: agent, goal: 'Say how things are.', interval_seconds: 86400 })).schedule_id;
+  // The mock creator answers with the action in the description, which only the creator is sent.
+  const answer = text => 'How things are.\nMOCK_ACTION: ' + JSON.stringify({ action: 'draft_procedure', reason: 'it is always the same', steps: [],
+    body: `BEGIN p_result := jsonb_build_object('answer', '${text}'); END;` });
+  const kind = need(await api(page, { action: 'work.save', name, description: answer('all is fine'), schedule_id: sched })).kind_id;
+  const get = async () => await api(page, { action: 'work.get', kind_id: kind });
+  for (let i = 0; i < 5; i++) need(await api(page, { action: 'schedules.run_now', schedule_id: sched }));
+  await expect.poll(async () => (await get()).results.length, { timeout: 40000 }).toBe(6);
+
+  await go(page, 'Kinds of work');
+  await page.locator('#view tr', { hasText: name }).getByRole('button', { name: 'Open' }).click();
+  const panel = page.locator('#wkDraft');
+  await expect(panel).toHaveAttribute('data-state', 'none');
+  expect((await get()).draft).toBeNull();
+  await page.locator('#wdNeeded').fill('3');
+  // The creator has no model of its own here: the schedule's agent's is offered.
+  await expect(page.locator('#wdWriter')).toContainText(prov + ' / allgres-mock');
+  await page.locator('#wdStart').click();
+  // Other words than the agent's: a person has to say.
+  await expect(panel).toHaveAttribute('data-state', 'judge', { timeout: 60000 });
+  await expect(page.locator('#wdApprove')).toHaveCount(0);
+  const run = panel.locator('[data-run]').first();
+  await expect(run).toContainText('all is fine');
+  await expect(run).toContainText('all is well');
+  await run.getByRole('button', { name: 'Wrong', exact: true }).click();
+  await expect(panel).toHaveAttribute('data-state', 'wrong');
+  await expect.poll(async () => (await get()).draft.counts.wrong).toBe(1);
+  // A person's word does not set the creator off again by itself.
+  await page.waitForTimeout(1500);
+  expect((await get()).draft).toMatchObject({ attempt: 1, state: 'wrong' });
+
+  // Home says that it waits; from there it is written again, with a note.
+  await go(page, 'Home');
+  await page.locator('.hmDraft[data-id="' + kind + '"]').click();
+  need(await api(page, { action: 'work.save', kind_id: kind, name, description: answer('all  is well') }));
+  await page.locator('#wdRevise').click();
+  await page.locator('#wdNote').fill('Use the words of the agent.');
+  await page.locator('#wdGo').click();
+  await expect(panel).toHaveAttribute('data-state', 'ready', { timeout: 60000 });
+  await expect(page.locator('#wdProven')).toHaveText('3 of 3');
+  await page.locator('#wdBody summary').click();
+  await expect(page.locator('#wdBody pre')).toContainText('all  is well');
+  page.once('dialog', d => d.accept());
+  await page.locator('#wdApprove').click();
+  await expect(panel).toHaveAttribute('data-state', 'approved');
+
+  const s = need(await api(page, { action: 'schedules.run_now', schedule_id: sched }));
+  expect((await finished(page, s.session_id)).tasks[0].status).toBe('completed');
+  await expect.poll(async () => (await get()).results[0].answer, { timeout: 20000 }).toBe('all  is well');
+
+  // It is an ordinary procedure now, which may only read until someone says otherwise.
+  const id = (await get()).procedure_id;
+  const proc = async () => (await api(page, { action: 'procedures.get', procedure_id: id })).procedure;
+  expect(await proc()).toMatchObject({ name, read_only: true });
+  await page.evaluate(async id => procedureModal((await rpc('procedures.get', { procedure_id: id })).procedure), id);
+  await expect(page.locator('#pcReadOnly')).toBeChecked();
+  await page.locator('#pcReadOnly').uncheck();
+  await page.locator('#savePc').click();
+  await expect.poll(async () => (await proc()).read_only).toBe(false);
 });

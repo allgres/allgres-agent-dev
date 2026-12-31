@@ -168,7 +168,17 @@ extension_sql_file!("../sql/agent_clone.sql", name = "agent_clone", requires = [
 extension_sql_file!("../sql/user_prefs.sql", name = "user_prefs", requires = ["agent_clone"]);
 extension_sql_file!("../sql/decision_rules.sql", name = "decision_rules", requires = ["user_prefs"]);
 extension_sql_file!("../sql/conversations.sql", name = "conversations", requires = ["decision_rules"]);
-extension_sql_file!("../sql/selftest.sql", requires = ["conversations"]);
+// Model steps inside a procedure (docs/adaptive-execution.md, 4.2 and 4.3).
+extension_sql_file!("../sql/procedure_infer.sql", name = "procedure_infer", requires = ["conversations"]);
+// A schedule that runs a procedure, and a procedure that hands over to its agent (4.4).
+extension_sql_file!("../sql/procedure_schedules.sql", name = "procedure_schedules", requires = ["procedure_infer"]);
+// Kinds of work: verdicts on finished runs, and what the runs look like (A1).
+extension_sql_file!("../sql/work_kinds.sql", name = "work_kinds", requires = ["procedure_schedules"]);
+// Cases, trials and the cheaper model of a procedure's model step (A3).
+extension_sql_file!("../sql/step_trials.sql", name = "step_trials", requires = ["work_kinds"]);
+// The creator writes a procedure for a schedule's work; it is tried first (A4).
+extension_sql_file!("../sql/procedure_drafts.sql", name = "procedure_drafts", requires = ["step_trials"]);
+extension_sql_file!("../sql/selftest.sql", requires = ["procedure_drafts"]);
 extension_sql_file!("../sql/grants_and_facade.sql", requires = ["selftest"], finalize);
 
 #[pg_schema]

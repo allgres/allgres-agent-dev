@@ -519,6 +519,18 @@ fn handle_web_connection(mut s: TcpStream, cfg: &WebConfig) {
                     .map(|t| t.trim().replace("\\n", "\n"))
             })
             .unwrap_or_else(|| "Allgres mock runtime OK".to_string());
+        // "MOCK_BY_MODEL: {"small": "no", "large": "yes"}" answers by the name
+        // of the model asked, so that a test has models that are right and wrong.
+        let by_model = request
+            .get("messages")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|m| m.get("content").and_then(Value::as_str))
+            .flat_map(str::lines)
+            .find_map(|l| l.trim_start().strip_prefix("MOCK_BY_MODEL:"))
+            .and_then(|t| serde_json::from_str::<Value>(t).ok())
+            .and_then(|m| Some(m.get(request.get("model")?.as_str()?)?.as_str()?.to_string()));
         // "MOCK_ACTION: <json>" answers with that action instead, once: when
         // the request already carries a proposal that action made (a message
         // holding "proposal_id"), the mock finishes with a plain answer so the
@@ -542,7 +554,7 @@ fn handle_web_connection(mut s: TcpStream, cfg: &WebConfig) {
             .filter(|m| m.get("role").and_then(Value::as_str) != Some("system"))
             .filter_map(|m| m.get("content").and_then(Value::as_str))
             .any(|c| c.contains("proposal_id"));
-        let content = match scripted_action {
+        let content = match by_model.or(scripted_action) {
             Some(action) if !already_proposed => action,
             Some(_) => json!({"action": "final_answer", "answer": "Proposed for approval."}).to_string(),
             None => json!({"action": "final_answer", "answer": scripted}).to_string(),

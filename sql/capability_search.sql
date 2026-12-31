@@ -335,7 +335,7 @@ BEGIN
       jsonb_build_object('generation',generation,'build_status',build_status,
         'input_schema',jsonb_build_object('args','object'),'risk','database_write',
         'requires_approval',true) metadata,is_active
-    FROM allgres_private.procedures
+    FROM allgres_private.procedures WHERE NOT is_draft
   LOOP
     PERFORM allgres_private.upsert_capability('procedure',r.id,r.name,r.description,r.metadata,
       CASE WHEN r.is_active AND (r.metadata->>'build_status')='built' THEN 'published'
