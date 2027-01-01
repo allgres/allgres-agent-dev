@@ -4,6 +4,7 @@ All notable changes will be documented here.
 
 ## Unreleased
 
+- **Chat:** pressing **New chat** while the page was still opening could draw the chat twice, and the second copy erased what had been typed. It is drawn once now.
 - **Security fixes:**
   - The dashboard checks the `Host` header against `localhost`, the bind host, IP addresses and `ALLGRES_ALLOWED_HOSTS`, and answers `421` otherwise. Without a token, a web page could point its own name at the dashboard and use it from the operator's browser (DNS rebinding). On by default when no token is set. **If you open a dashboard without a token under a name of your own, add that name.**
   - A Function cannot be named `http_get`, `http_request`, `mcp_call` or `plpgsql`. One named `http_get` used to run in place of the built-in for agents granted it.
