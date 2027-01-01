@@ -484,6 +484,26 @@ BEGIN
 END;
 $fn$;
 
+-- The runtime worker asks this before it claims calls.
+CREATE OR REPLACE FUNCTION allgres_public.fn_calls_at_once()
+RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT COALESCE((SELECT jsonb_build_object('models', models, 'tools', tools) FROM allgres_private.calls_at_once),
+                  '{"models": 4, "tools": 4}');
+$fn$;
+
+CREATE OR REPLACE FUNCTION allgres_public.fn_set_calls_at_once(p_models int, p_tools int)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+BEGIN
+  IF (p_models BETWEEN 1 AND 64 AND p_tools BETWEEN 1 AND 64) IS NOT TRUE THEN
+    RAISE EXCEPTION 'calls at once must be from 1 to 64' USING ERRCODE = 'P0001';
+  END IF;
+  INSERT INTO allgres_private.calls_at_once (models, tools) VALUES (p_models, p_tools)
+  ON CONFLICT (only_row) DO UPDATE SET models = EXCLUDED.models, tools = EXCLUDED.tools;
+  PERFORM allgres_private.audit('settings.set_calls', jsonb_build_object('models', p_models, 'tools', p_tools));
+  RETURN jsonb_build_object('ok', true);
+END;
+$fn$;
+
 CREATE OR REPLACE FUNCTION allgres_private.check_call_timeout(p_seconds int)
 RETURNS int LANGUAGE plpgsql IMMUTABLE AS $fn$
 BEGIN

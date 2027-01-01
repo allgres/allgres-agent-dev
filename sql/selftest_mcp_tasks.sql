@@ -148,6 +148,21 @@ BEGIN
   END;
   ok := ok AND (SELECT timeout_seconds FROM api_connections WHERE connection_id = conn) = 600;
   v := v || jsonb_build_object('name', 'a_call_gets_the_time_its_connection_allows', 'ok', COALESCE(ok, false));
+
+  -- Calls at once: 4 each until set, 1 to 64, both kept on a refusal.
+  DELETE FROM calls_at_once;
+  ok := fn_calls_at_once() = '{"models": 4, "tools": 4}';
+  PERFORM fn_set_calls_at_once(1, 64);
+  ok := ok AND fn_calls_at_once() = '{"models": 1, "tools": 64}';
+  FOR r IN SELECT * FROM jsonb_array_elements('[[0, 4], [4, 65], [null, 4]]') LOOP
+    BEGIN
+      PERFORM fn_set_calls_at_once((r->>0)::int, (r->>1)::int);
+      ok := false;
+    EXCEPTION WHEN raise_exception THEN ok := ok AND SQLERRM LIKE '%from 1 to 64%';
+    END;
+  END LOOP;
+  ok := ok AND fn_calls_at_once() = '{"models": 1, "tools": 64}';
+  v := v || jsonb_build_object('name', 'calls_at_once_are_set_from_1_to_64', 'ok', COALESCE(ok, false));
   RETURN v;
 EXCEPTION WHEN OTHERS THEN
   GET STACKED DIAGNOSTICS v_err = PG_EXCEPTION_CONTEXT;

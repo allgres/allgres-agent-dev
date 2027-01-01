@@ -5,7 +5,7 @@ All notable changes will be documented here.
 ## Unreleased
 
 - **MCP tools that take long** (docs/mcp-servers.md, "Tools that take long"): when a server offers MCP Tasks (2025-11-25 or the 2026-07-28 extension), a tool may answer with a job, and the agent or procedure goes on with its result when it is done, up to 24 hours later. A waiting job holds no connection, survives a restart without a second call, and is cancelled on the server when its task is stopped. The task's page shows it.
-- **Calls at once can be set** (docs/configuration.md): `ALLGRES_MODEL_CALLS` and `ALLGRES_TOOL_CALLS`, 4 each by default, 64 at most. Models and tools no longer share four places, so slow tools do not keep models waiting, nor the other way round. An agent's own limit (`max_concurrent_tasks`, 4) still holds.
+- **Calls at once can be set** under **Connections → Models & prices** (`settings.set_calls`), 4 to models and 4 to tools and APIs by default, 64 at most, without a restart. Models and tools no longer share four places, so slow tools do not keep models waiting, nor the other way round. An agent's own limit (`max_concurrent_tasks`, 4) still holds.
 - **How long a call may take can be set** for each model provider and each connection (**Give up after**, 5 seconds to 1 hour; `timeout_seconds` in `provider.update` and `connections.update`). It stays 45 seconds unless you change it.
 - Fixed: a call whose time was up was given the same time once more, so the 45 seconds were up to 90.
 - Fixed: a call could time out while it was still waiting for a place, and overdue calls and schedules were not seen to while every place was taken.

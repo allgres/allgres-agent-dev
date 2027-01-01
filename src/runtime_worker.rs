@@ -6,8 +6,8 @@
 //! on this same SPI thread since it needs SPI directly, with no enclosing
 //! SECURITY DEFINER frame.
 
-use crate::config::{bind_rpc_socket, configured_calls, configured_database, rpc_socket_path, socket_dir};
-use crate::outbound::{spawn_http_pool, Line, OutboundJob, OutboundQueue, OutboundResult, OUTBOUND_CANCEL_FLAGS};
+use crate::config::{bind_rpc_socket, configured_database, rpc_socket_path, socket_dir};
+use crate::outbound::{HttpPool, Line, OutboundJob, OutboundQueue, OutboundResult, OUTBOUND_CANCEL_FLAGS};
 use crate::rpc::{handle_rpc_stream, valid_uuid};
 use crate::function_exec::{pump_function_builds, pump_function_calls, pump_work_checks};
 use crate::procedure_exec::{pump_procedure_builds, pump_procedure_calls};
@@ -20,7 +20,7 @@ use pgrx::JsonB;
 use serde_json::{json, Value};
 use std::fs;
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::{Sender, TryRecvError};
+use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
 pub(crate) fn extension_is_installed() -> bool {
@@ -118,26 +118,43 @@ fn propagate_outbound_cancellations() {
 
 /// The calls on their way, and the threads they are on.
 struct Calls {
-    models: (Sender<OutboundJob>, usize, usize),
-    tools: (Sender<OutboundJob>, usize, usize),
+    models: HttpPool,
+    tools: HttpPool,
 }
 
 impl Calls {
-    fn line(&mut self, line: Line) -> &mut (Sender<OutboundJob>, usize, usize) {
+    fn line(&mut self, line: Line) -> &mut HttpPool {
         match line {
             Line::Models => &mut self.models,
             Line::Tools => &mut self.tools,
         }
     }
 
-    /// Free threads. No more than that is claimed: a claimed call's time runs.
+    /// Takes over what the dashboard was told. A failed read changes nothing.
+    fn resize(&mut self) {
+        let Some(set) = BackgroundWorker::transaction(|| {
+            if !drop_privileges() {
+                return None;
+            }
+            Spi::get_one::<JsonB>("SELECT allgres_public.fn_calls_at_once()").ok().flatten()
+        }) else {
+            return;
+        };
+        for (pool, key) in [(&mut self.models, "models"), (&mut self.tools, "tools")] {
+            if let Some(n) = set.0.get(key).and_then(Value::as_u64) {
+                pool.resize(n as usize);
+            }
+        }
+    }
+
+    /// Free places. No more than that is claimed: a claimed call's time runs.
     fn room(&mut self, line: Line) -> i32 {
-        let (_, size, busy) = self.line(line);
-        size.saturating_sub(*busy) as i32
+        let pool = self.line(line);
+        pool.size().saturating_sub(pool.busy) as i32
     }
 
     fn done(&mut self, line: Line) {
-        let busy = &mut self.line(line).2;
+        let busy = &mut self.line(line).busy;
         *busy = busy.saturating_sub(1);
     }
 
@@ -158,11 +175,11 @@ impl Calls {
                 Some("mcp" | "function") => Line::Tools,
                 _ => Line::Models,
             });
-            let (jobs, _, busy) = self.line(line);
-            if jobs.send(OutboundJob { call_id: id.to_string(), queue, call }).is_err() {
+            let pool = self.line(line);
+            if pool.jobs.send(OutboundJob { call_id: id.to_string(), queue, call }).is_err() {
                 break;
             }
-            *busy += 1;
+            pool.busy += 1;
             n += 1;
         }
         n
@@ -535,11 +552,8 @@ pub extern "C-unwind" fn allgres_runtime_main(_arg: pg_sys::Datum) {
     }
 
     let (finished, results) = std::sync::mpsc::channel::<OutboundResult>();
-    let (models, tools) = (configured_calls("ALLGRES_MODEL_CALLS"), configured_calls("ALLGRES_TOOL_CALLS"));
-    let mut calls = Calls {
-        models: (spawn_http_pool(Line::Models, models, &finished), models, 0),
-        tools: (spawn_http_pool(Line::Tools, tools, &finished), tools, 0),
-    };
+    let mut calls =
+        Calls { models: HttpPool::new(Line::Models, &finished), tools: HttpPool::new(Line::Tools, &finished) };
     let mut ready = false;
     let mut next_pump = Instant::now();
     let mut idle_delay = PUMP_IDLE_MIN;
@@ -608,6 +622,7 @@ pub extern "C-unwind" fn allgres_runtime_main(_arg: pg_sys::Datum) {
         let mut queued = 0usize;
 
         if ready {
+            calls.resize();
             let claimed = dispatch_and_claim(calls.room(Line::Models), calls.room(Line::Tools));
             queued += calls.start(&claimed, OutboundQueue::Outbound, None, None);
         }
@@ -668,7 +683,7 @@ pub extern "C-unwind" fn allgres_runtime_main(_arg: pg_sys::Datum) {
 
         // 3h. Trials of models for a step. Last, and only when at least half of
         // the pool is free: a trial must not hold up real work.
-        if ready && calls.models.2 < calls.models.1.div_ceil(2) {
+        if ready && calls.models.busy < calls.models.size().div_ceil(2) {
             let claimed = claim_step_trial_jobs();
             queued += calls.start(&claimed, OutboundQueue::StepTrial, Some(Line::Models), None);
         }

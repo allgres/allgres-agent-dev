@@ -326,6 +326,8 @@ REVOKE ALL ON FUNCTION allgres_public.fn_next_step(uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION allgres_public.fn_submit_result(uuid, jsonb) FROM PUBLIC;
 REVOKE ALL ON FUNCTION allgres_public.fn_pump(text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION allgres_public.fn_dispatch_tasks() FROM PUBLIC;
+REVOKE ALL ON FUNCTION allgres_public.fn_calls_at_once() FROM PUBLIC;
+REVOKE ALL ON FUNCTION allgres_public.fn_set_calls_at_once(int, int) FROM PUBLIC;
 REVOKE ALL ON FUNCTION allgres_public.fn_claim_outbound(int, text, int) FROM PUBLIC;
 REVOKE ALL ON FUNCTION allgres_public.fn_complete_outbound(uuid, int, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION allgres_public.fn_claim_sql(int) FROM PUBLIC;
@@ -352,6 +354,7 @@ GRANT EXECUTE ON FUNCTION allgres_public.fn_next_step(uuid) TO worker;
 GRANT EXECUTE ON FUNCTION allgres_public.fn_submit_result(uuid, jsonb) TO worker;
 GRANT EXECUTE ON FUNCTION allgres_public.fn_pump(text) TO worker;
 GRANT EXECUTE ON FUNCTION allgres_public.fn_dispatch_tasks() TO worker;
+GRANT EXECUTE ON FUNCTION allgres_public.fn_calls_at_once() TO worker;
 GRANT EXECUTE ON FUNCTION allgres_public.fn_claim_outbound(int, text, int) TO worker;
 GRANT EXECUTE ON FUNCTION allgres_public.fn_complete_outbound(uuid, int, text) TO worker;
 GRANT EXECUTE ON FUNCTION allgres_public.fn_claim_sql(int) TO worker;
@@ -1772,6 +1775,7 @@ BEGIN
       RETURN jsonb_build_object(
         'ok', true,
         'secret_storage', allgres_private.secret_storage_mode(),
+        'calls_at_once', allgres_public.fn_calls_at_once(),
         'providers', COALESCE((
           SELECT jsonb_agg(jsonb_build_object(
             'provider_id', p.provider_id,
@@ -1823,6 +1827,10 @@ BEGIN
           WHERE p.name NOT LIKE 'selftest%'
         ), '[]'::jsonb)
       );
+
+    WHEN 'settings.set_calls' THEN
+      PERFORM allgres_private.require_admin_if_accounts_exist(p_request->>'session_token');
+      RETURN allgres_public.fn_set_calls_at_once(NULLIF(p_request->>'models','')::int, NULLIF(p_request->>'tools','')::int);
 
     -- Minimal provider catalog for assigned-user model pickers. Deliberately
     -- excludes endpoint URLs, credential state, OAuth configuration, probe

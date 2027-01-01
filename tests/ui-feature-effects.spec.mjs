@@ -709,3 +709,22 @@ test('how long a call may take is set in the form of a provider and of a connect
   await page.locator('#saveConn').click();
   await expect.poll(connection).toBe(120);
 });
+
+test('how many calls go out at once is set under Models & prices', async ({ page }) => {
+  await login(page, 'ui_admin', 'ui-admin-password');
+  const set = async () => (await api(page, { action: 'settings.get' })).calls_at_once;
+  expect(await set()).toEqual({ models: 4, tools: 4 });
+  await go(page, 'Models & prices');
+  await page.locator('#callsModels').fill('0');
+  await page.locator('#saveCalls').click();
+  await expect(page.getByText('calls at once must be from 1 to 64')).toBeVisible();
+  await page.locator('#callsModels').fill('5');
+  await page.locator('#callsTools').fill('7');
+  await page.locator('#saveCalls').click();
+  await expect.poll(set).toEqual({ models: 5, tools: 7 });
+  await page.reload();
+  await go(page, 'Models & prices');
+  await expect(page.locator('#callsModels')).toHaveValue('5');
+  await expect(page.locator('#callsTools')).toHaveValue('7');
+  need(await api(page, { action: 'settings.set_calls', models: 4, tools: 4 }));
+});

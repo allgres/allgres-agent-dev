@@ -6,7 +6,7 @@ use crate::{HTTP_TIMEOUT, MAX_RESPONSE_BYTES};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -687,15 +687,51 @@ pub(crate) fn perform_http(call_id: &str, call: &Value) -> (i32, String) {
     }
 }
 
-pub(crate) fn spawn_http_pool(line: Line, threads: usize, res_tx: &Sender<OutboundResult>) -> Sender<OutboundJob> {
-    let (job_tx, job_rx) = std::sync::mpsc::channel::<OutboundJob>();
-    let shared = Arc::new(Mutex::new(job_rx));
+/// The threads that carry one line's calls.
+pub(crate) struct HttpPool {
+    line: Line,
+    pub(crate) jobs: Sender<OutboundJob>,
+    waiting: Arc<Mutex<Receiver<OutboundJob>>>,
+    finished: Sender<OutboundResult>,
+    threads: usize,
+    wanted: usize,
+    pub(crate) busy: usize,
+}
 
-    for i in 0..threads {
-        let jobs = Arc::clone(&shared);
-        let out = res_tx.clone();
-        let _ = std::thread::Builder::new()
-            .name(format!("allgres-{}-{i}", if line == Line::Models { "model" } else { "tool" }))
+impl HttpPool {
+    pub(crate) fn new(line: Line, finished: &Sender<OutboundResult>) -> Self {
+        let (jobs, waiting) = std::sync::mpsc::channel();
+        let waiting = Arc::new(Mutex::new(waiting));
+        HttpPool { line, jobs, waiting, finished: finished.clone(), threads: 0, wanted: 0, busy: 0 }
+    }
+
+    /// How many calls may be on their way at once.
+    pub(crate) fn size(&self) -> usize {
+        self.wanted.min(self.threads)
+    }
+
+    /// Threads are added as needed and never taken away: with a smaller size
+    /// the calls on their way finish, and the threads too many wait unused.
+    pub(crate) fn resize(&mut self, size: usize) {
+        if size == self.wanted {
+            return;
+        }
+        self.wanted = size;
+        while self.threads < size {
+            if let Err(e) = self.add_thread() {
+                pgrx::warning!("Allgres: {} calls at once, not {}: {}", self.threads, size, e);
+                return;
+            }
+            self.threads += 1;
+        }
+    }
+
+    fn add_thread(&self) -> std::io::Result<()> {
+        let jobs = Arc::clone(&self.waiting);
+        let out = self.finished.clone();
+        let line = self.line;
+        std::thread::Builder::new()
+            .name(format!("allgres-{}-{}", if line == Line::Models { "model" } else { "tool" }, self.threads))
             .spawn(move || loop {
                 let job = {
                     let guard = match jobs.lock() {
@@ -718,8 +754,7 @@ pub(crate) fn spawn_http_pool(line: Line, threads: usize, res_tx: &Sender<Outbou
                 {
                     return;
                 }
-            });
+            })
+            .map(drop)
     }
-
-    job_tx
 }
