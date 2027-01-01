@@ -13,6 +13,21 @@
 - User Provider/Model preferences are isolated per user and Agent; shared Agent defaults remain administrator-owned and are used by schedules and users without an override. The legacy all-Agent bulk overwrite UI and RPC have been removed, and direct calls to the compatibility SQL function now fail closed.
 - Capability discovery now has explicit testing/review/publication states, immutable-published transition rules, version snapshots, operator publication, and rollback controls.
 
+## Security fixes before the next alpha
+
+Found in the review of 2026-10-23 and left on a branch until 2027-01. Each has a test that fails without it.
+
+| Fix | Accepted when | State |
+| --- | --- | --- |
+| DNS rebinding | Without a dashboard token, a request under an unknown host name is refused on the pages and the API; `localhost` and IP addresses work | done: `src/tests.rs`, `scripts/smoke.sh` |
+| Reserved Function names | No path creates or renames a Function to `http_get`, `http_request`, `mcp_call` or `plpgsql`, and an old row with such a name is never run in place of the built-in | done: `sql/selftest_security.sql`, `tests/legacy_reserved_name_row.sql` |
+| Agent names that look alike | A second agent whose name differs only in case or outer spaces is refused, also by a direct insert | done: `sql/selftest_security.sql` |
+| Revoking a grant | A host or delegation grant is revoked however its name is typed | done: `sql/selftest_security.sql` |
+| Role names | The roles the extension creates in the cluster all start with `allgres_`, so it does not take over a role that is already there | done: `sql/selftest_security.sql` |
+| Libraries | `cargo audit` reports no vulnerability in what is linked into the extension | done: nothing reported in the lock file but `serde_cbor`, unmaintained and required by pgrx |
+
+Not changed: `permissions.grant` stays the operator's unrestricted tool (docs/canvas.md), so it does not apply the Canvas ceiling and may name a system agent.
+
 ## Final alpha gates in progress
 
 - Browser role, direct-navigation, keyboard, and mobile regression tests run against an isolated real dashboard.

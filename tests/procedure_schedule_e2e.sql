@@ -14,7 +14,7 @@ DELETE FROM allgres_private.procedures WHERE name = 'sched_e2e_proc';
 
 DROP TABLE IF EXISTS public.sched_e2e_writes;
 CREATE TABLE public.sched_e2e_writes (region text, due text);
-GRANT INSERT ON public.sched_e2e_writes TO sandbox;
+GRANT INSERT ON public.sched_e2e_writes TO allgres_sandbox;
 
 INSERT INTO allgres_private.llm_providers (name, kind, base_url, is_enabled, allow_private_network)
 VALUES ('sched_e2e', 'openai_compat', 'http://127.0.0.1:8088/mock', true, true)

@@ -15,7 +15,7 @@ DELETE FROM allgres_private.work_kinds WHERE name = 'mtrial_e2e';
 DELETE FROM allgres_private.functions WHERE name LIKE 'mtrial_e2e%';
 DROP TABLE IF EXISTS public.mtrial_e2e_writes;
 CREATE TABLE public.mtrial_e2e_writes (what text);
-GRANT SELECT, INSERT ON public.mtrial_e2e_writes TO sandbox;
+GRANT SELECT, INSERT ON public.mtrial_e2e_writes TO allgres_sandbox;
 
 INSERT INTO allgres_private.llm_providers (name, kind, base_url, is_enabled, allow_private_network)
 VALUES ('mtrial_e2e', 'openai_compat', 'http://127.0.0.1:8088/mock', true, true)

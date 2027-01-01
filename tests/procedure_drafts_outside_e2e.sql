@@ -10,7 +10,7 @@ DELETE FROM allgres_private.schedules WHERE name = 'draftout_e2e';
 DROP TABLE IF EXISTS public.draftout_e2e_level;
 CREATE TABLE public.draftout_e2e_level (day date, x int);
 INSERT INTO public.draftout_e2e_level SELECT current_date - i, 10 + i FROM generate_series(0, 8) i;
-GRANT SELECT ON public.draftout_e2e_level TO sandbox;
+GRANT SELECT ON public.draftout_e2e_level TO allgres_sandbox;
 
 INSERT INTO allgres_private.llm_providers (name, kind, base_url, is_enabled, allow_private_network)
 VALUES ('draftout_e2e', 'openai_compat', 'http://127.0.0.1:8088/mock', true, true)

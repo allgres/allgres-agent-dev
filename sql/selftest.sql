@@ -427,7 +427,7 @@ BEGIN
 
   -- 13. execute_sql queues a call instead of running inline; the runtime
   --     worker claims it, runs it as the sandbox role (fn_run_sandboxed_sql,
-  --     exercised directly against a live `sandbox` session in
+  --     exercised directly against a live `allgres_sandbox` session in
   --     tests/smoke.sql -- this function is SECURITY DEFINER and so cannot
   --     itself do the SET ROLE), and posts the result back through
   --     fn_claim_sql/fn_complete_sql, the same claim/complete shape the
@@ -5401,6 +5401,7 @@ v := v || allgres_private.delegation_prompt_selftest_cases();
   v := v || allgres_private.work_trials_selftest_cases();
   v := v || allgres_private.fn_call_selftest_cases();
   v := v || allgres_private.mcp_tasks_selftest_cases();
+  v := v || allgres_private.security_selftest_cases();
   v := v || allgres_private.agent_clone_selftest_cases();
   v := v || allgres_private.user_prefs_selftest_cases();
   v := v || allgres_private.provider_test_selftest_cases();
@@ -8982,10 +8983,10 @@ BEGIN
   v := v || jsonb_build_array(jsonb_build_object('name', 'a_changed_step_needs_a_new_approval', 'ok', ok));
 
   -- An agent's role may ask, and see nothing of the machinery.
-  ok := has_function_privilege('sandbox', 'allgres_private.fn_infer(text,jsonb)', 'EXECUTE')
-    AND NOT has_function_privilege('sandbox', 'allgres_public.fn_suspend_procedure_call(uuid,jsonb)', 'EXECUTE')
-    AND NOT has_table_privilege('sandbox', 'allgres_private.procedure_waits', 'SELECT')
-    AND NOT has_table_privilege('sandbox', 'allgres_private.procedure_steps', 'SELECT');
+  ok := has_function_privilege('allgres_sandbox', 'allgres_private.fn_infer(text,jsonb)', 'EXECUTE')
+    AND NOT has_function_privilege('allgres_sandbox', 'allgres_public.fn_suspend_procedure_call(uuid,jsonb)', 'EXECUTE')
+    AND NOT has_table_privilege('allgres_sandbox', 'allgres_private.procedure_waits', 'SELECT')
+    AND NOT has_table_privilege('allgres_sandbox', 'allgres_private.procedure_steps', 'SELECT');
   v := v || jsonb_build_array(jsonb_build_object('name', 'an_agent_role_can_only_call_fn_infer', 'ok', ok));
   RETURN v;
 END;
