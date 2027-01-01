@@ -20,7 +20,7 @@ async function login(page, username, password) {
   await page.locator('#liGo').click();
   await expect(page.locator('#whoami')).toContainText(username);
 }
-const HUB = { Chat: ['Chat', 'Chat'], Agents: ['Agents'], Activity: ['Activity', 'Activity'], Schedules: ['Activity', 'Schedules'], 'Kinds of work': ['Kinds of work'], 'Models & prices': ['Connections', 'Models & prices'] };
+const HUB = { APIs: ['Connections', 'APIs'], Chat: ['Chat', 'Chat'], Agents: ['Agents'], Activity: ['Activity', 'Activity'], Schedules: ['Activity', 'Schedules'], 'Kinds of work': ['Kinds of work'], 'Models & prices': ['Connections', 'Models & prices'] };
 async function go(page, label) {
   const [nav, tab] = HUB[label] || [label];
   await page.locator('#nav').getByRole('button', { name: nav, exact: true }).click();
@@ -681,4 +681,31 @@ test('a tool that takes long is shown at work on its server, and the task goes o
   expect(s.tasks[0].status).toBe('completed');
   expect(JSON.stringify(s.tasks[0])).toContain('mock get_status finished');
   expect(s.tasks[0].outside).toBeFalsy();
+});
+
+test('how long a call may take is set in the form of a provider and of a connection', async ({ page }) => {
+  const S = Date.now().toString(36);
+  await login(page, 'ui_admin', 'ui-admin-password');
+  await seed(page);
+  const conn = need(await api(page, { action: 'connections.create', name: 'fx_time_' + S, base_url: baseURL + '/mock', allow_private_network: true })).connection_id;
+  const provider = async () => (await api(page, { action: 'settings.get' })).providers.find(p => p.name === 'fx_mock').timeout_seconds;
+  const connection = async () => (await api(page, { action: 'connections.list' })).connections.find(c => c.connection_id === conn).timeout_seconds;
+  expect([await provider(), await connection()]).toEqual([45, 45]);
+
+  await go(page, 'Models & prices');
+  await page.locator('#view details', { hasText: 'fx_mock' }).first().locator('.editProvider').click();
+  await expect(page.locator('#pTimeout')).toHaveValue('45');
+  await page.locator('#pTimeout').fill('4');
+  await page.locator('#saveP').click();
+  await expect(page.getByText('a call can be given 5 to 3600 seconds')).toBeVisible();
+  await page.locator('#pTimeout').fill('600');
+  await page.locator('#saveP').click();
+  await expect.poll(provider).toBe(600);
+  need(await api(page, { action: 'provider.update', provider_id: (await api(page, { action: 'settings.get' })).providers.find(p => p.name === 'fx_mock').provider_id, timeout_seconds: 45 }));
+
+  await go(page, 'APIs');
+  await page.locator('#view tr', { hasText: 'fx_time_' + S }).getByRole('button', { name: 'Edit' }).click();
+  await page.locator('#cTimeout').fill('120');
+  await page.locator('#saveConn').click();
+  await expect.poll(connection).toBe(120);
 });

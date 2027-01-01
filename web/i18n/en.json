@@ -1362,7 +1362,10 @@
    "{0} project": "{0} project",
    "{0} projects": "{0} projects",
    "Click to read all": "Click to read all",
-   "{0} is working on its own server since {1}. The task goes on when it is done.": "{0} is working on its own server since {1}. The task goes on when it is done."
+   "{0} is working on its own server since {1}. The task goes on when it is done.": "{0} is working on its own server since {1}. The task goes on when it is done.",
+   "Give up after (seconds)": "Give up after (seconds)",
+   "5 to 3600. How long one call may take. A slow local model may need more than the usual 45.": "5 to 3600. How long one call may take. A slow local model may need more than the usual 45.",
+   "5 to 3600. How long one call may take. A slow tool may need more than the usual 45.": "5 to 3600. How long one call may take. A slow tool may need more than the usual 45."
   }
  }
 }

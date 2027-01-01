@@ -257,7 +257,7 @@ impl ureq::unversioned::transport::Transport for CancellableTransport {
             self.check_cancelled()?;
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                return self.inner.transmit_output(amount, timeout);
+                return Err(ureq::Error::Timeout(timeout.reason));
             }
             match self
                 .inner
@@ -289,7 +289,7 @@ impl ureq::unversioned::transport::Transport for CancellableTransport {
             self.check_cancelled()?;
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                return self.inner.await_input(timeout);
+                return Err(ureq::Error::Timeout(timeout.reason));
             }
             match self
                 .inner
@@ -576,8 +576,13 @@ pub(crate) fn perform_http(call_id: &str, call: &Value) -> (i32, String) {
         .and_then(Value::as_bool)
         .unwrap_or(false);
 
+    // What the provider or connection allows; anything else gets the usual.
+    let limit = call
+        .get("timeout_seconds")
+        .and_then(Value::as_u64)
+        .map_or(HTTP_TIMEOUT, Duration::from_secs);
     let config = ureq::Agent::config_builder()
-        .timeout_global(Some(HTTP_TIMEOUT))
+        .timeout_global(Some(limit))
         .http_status_as_error(false)
         // A redirect would be followed without re-running the host guard, which
         // is the standard way to turn an allowlisted URL into an SSRF.
@@ -593,7 +598,7 @@ pub(crate) fn perform_http(call_id: &str, call: &Value) -> (i32, String) {
     );
 
     let outcome = if kind == "mcp" {
-        return crate::mcp::mcp_exchange(&agent, url, headers, &body, call.get("wire"));
+        return crate::mcp::mcp_exchange(&agent, url, headers, &body, call.get("wire"), limit);
     } else if kind == "function" {
         // http_get always queued "GET" here (the column defaults to it); the
         // 'http_request' function is the first caller that ever queues anything

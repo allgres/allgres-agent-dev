@@ -484,6 +484,16 @@ BEGIN
 END;
 $fn$;
 
+CREATE OR REPLACE FUNCTION allgres_private.check_call_timeout(p_seconds int)
+RETURNS int LANGUAGE plpgsql IMMUTABLE AS $fn$
+BEGIN
+  IF p_seconds NOT BETWEEN 5 AND 3600 THEN
+    RAISE EXCEPTION 'a call can be given 5 to 3600 seconds' USING ERRCODE = 'P0001';
+  END IF;
+  RETURN p_seconds;
+END;
+$fn$;
+
 CREATE OR REPLACE FUNCTION allgres_public.fn_set_provider(
   p_provider_id uuid,
   p_base_url text DEFAULT NULL,
@@ -494,7 +504,8 @@ CREATE OR REPLACE FUNCTION allgres_public.fn_set_provider(
   p_oauth_client_id text DEFAULT NULL,
   p_oauth_client_secret text DEFAULT NULL,
   p_embedding_model text DEFAULT NULL,
-  p_response_format_json_object boolean DEFAULT NULL
+  p_response_format_json_object boolean DEFAULT NULL,
+  p_timeout_seconds int DEFAULT NULL
 ) RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -545,7 +556,8 @@ BEGIN
     oauth_token_url = COALESCE(p_oauth_token_url, oauth_token_url),
     oauth_client_id = COALESCE(p_oauth_client_id, oauth_client_id),
     embedding_model = COALESCE(NULLIF(trim(p_embedding_model), ''), embedding_model),
-    response_format_json_object = COALESCE(p_response_format_json_object, response_format_json_object)
+    response_format_json_object = COALESCE(p_response_format_json_object, response_format_json_object),
+    timeout_seconds = COALESCE(allgres_private.check_call_timeout(p_timeout_seconds), timeout_seconds)
   WHERE provider_id = p_provider_id;
 
   IF p_oauth_client_secret IS NOT NULL AND p_oauth_client_secret <> '' THEN
@@ -557,7 +569,7 @@ BEGIN
 
   PERFORM allgres_private.audit('provider.update', jsonb_build_object(
     'provider_id', p_provider_id, 'base_url', v_url, 'enabled', p_enabled,
-    'allow_private_network', v_allow, 'oauth_client_secret_set', (p_oauth_client_secret IS NOT NULL AND p_oauth_client_secret <> '')
+    'allow_private_network', v_allow, 'timeout_seconds', p_timeout_seconds, 'oauth_client_secret_set', (p_oauth_client_secret IS NOT NULL AND p_oauth_client_secret <> '')
   ));
   RETURN jsonb_build_object('ok', true);
 END;
@@ -691,7 +703,8 @@ CREATE OR REPLACE FUNCTION allgres_public.fn_set_connection(
   p_auth_kind text DEFAULT NULL,
   p_enabled boolean DEFAULT NULL,
   p_allow_private_network boolean DEFAULT NULL,
-  p_cost_per_call_usd numeric DEFAULT NULL
+  p_cost_per_call_usd numeric DEFAULT NULL,
+  p_timeout_seconds int DEFAULT NULL
 ) RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -729,12 +742,13 @@ BEGIN
       is_enabled = COALESCE(p_enabled, is_enabled),
       allow_private_network = v_allow,
       cost_per_call_usd=COALESCE(GREATEST(p_cost_per_call_usd,0),cost_per_call_usd),
+      timeout_seconds = COALESCE(allgres_private.check_call_timeout(p_timeout_seconds), timeout_seconds),
       updated_at = now()
   WHERE connection_id = p_connection_id;
 
   PERFORM allgres_private.audit('connections.update', jsonb_build_object(
     'connection_id', p_connection_id, 'base_url', v_url, 'auth_kind', v_auth,
-    'enabled', p_enabled, 'allow_private_network', v_allow
+    'enabled', p_enabled, 'allow_private_network', v_allow, 'timeout_seconds', p_timeout_seconds
   ));
   RETURN jsonb_build_object('ok', true);
 END;

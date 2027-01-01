@@ -1783,6 +1783,7 @@ BEGIN
             'is_enabled', p.is_enabled,
             'allow_private_network', p.allow_private_network,
             'response_format_json_object', p.response_format_json_object,
+            'timeout_seconds', p.timeout_seconds,
             'oauth_auth_url', p.oauth_auth_url,
             'oauth_flow', p.oauth_flow,
             'oauth_device_url', p.oauth_device_url,
@@ -1870,7 +1871,8 @@ BEGIN
         NULLIF(p_request->>'oauth_client_secret',''),
         NULLIF(p_request->>'embedding_model',''),
         CASE WHEN p_request ? 'response_format_json_object'
-             THEN (p_request->>'response_format_json_object')::boolean ELSE NULL END
+             THEN (p_request->>'response_format_json_object')::boolean ELSE NULL END,
+        NULLIF(p_request->>'timeout_seconds','')::int
       );
       IF NULLIF(p_request->>'api_key','') IS NOT NULL THEN
         PERFORM allgres_public.fn_set_provider_secret(v_id, p_request->>'api_key');
@@ -1961,7 +1963,7 @@ BEGIN
           'auth_kind', c.auth_kind,
           'is_enabled', c.is_enabled,
           'allow_private_network', c.allow_private_network,
-          'cost_per_call_usd',c.cost_per_call_usd,
+          'cost_per_call_usd',c.cost_per_call_usd, 'timeout_seconds', c.timeout_seconds,
           'kind', c.kind, 'health', c.health, 'health_checked_at', c.health_checked_at,
           'health_detail', c.health_detail,
           'testing', EXISTS (SELECT 1 FROM allgres_private.mcp_probes mp
@@ -2320,7 +2322,8 @@ BEGIN
         CASE WHEN p_request ? 'is_enabled' THEN (p_request->>'is_enabled')::boolean ELSE NULL END,
         CASE WHEN p_request ? 'allow_private_network'
              THEN (p_request->>'allow_private_network')::boolean ELSE NULL END,
-        CASE WHEN p_request ? 'cost_per_call_usd' THEN (p_request->>'cost_per_call_usd')::numeric ELSE NULL END
+        CASE WHEN p_request ? 'cost_per_call_usd' THEN (p_request->>'cost_per_call_usd')::numeric ELSE NULL END,
+        NULLIF(p_request->>'timeout_seconds','')::int
       );
       IF NULLIF(p_request->>'api_key','') IS NOT NULL THEN
         PERFORM allgres_public.fn_set_connection_secret(v_id, p_request->>'api_key');

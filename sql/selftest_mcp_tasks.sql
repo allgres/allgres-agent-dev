@@ -125,6 +125,29 @@ BEGIN
   r := fn_claim_outbound(0, NULL, 1);
   ok := ok AND r->>'count' = '1' AND r->'calls'->0->>'call_id' = o::text AND fn_claim_outbound(0, NULL, 0)->>'count' = '0';
   v := v || jsonb_build_object('name', 'the_last_place_goes_to_whoever_waits_longer', 'ok', COALESCE(ok, false));
+
+  -- A call is given the time its connection allows, and the watchdog waits that long.
+  PERFORM fn_set_connection(conn, p_timeout_seconds => 600);
+  PERFORM fn_grant_permission(a, 'function', 'zz27_read');
+  PERFORM fn_grant_permission(a, 'http_host', '192.0.2.11');
+  UPDATE tasks SET status = 'running' WHERE task_id = t;
+  UPDATE outbound_calls SET status = 'queued', created_at = now() - interval '40 years' WHERE task_id = t;
+  UPDATE mcp_jobs SET ask_at = NULL;
+  r := fn_claim_outbound(0, NULL, 1);
+  ok := r->'calls'->0->>'timeout_seconds' = '600';
+  UPDATE outbound_calls SET updated_at = now() - interval '640 seconds' WHERE task_id = t;
+  PERFORM fn_watchdog(90);
+  ok := ok AND (SELECT status FROM outbound_calls WHERE task_id = t) = 'in_flight';
+  UPDATE outbound_calls SET updated_at = now() - interval '650 seconds' WHERE task_id = t;
+  PERFORM fn_watchdog(90);
+  ok := ok AND (SELECT status FROM outbound_calls WHERE task_id = t) = 'lost';
+  BEGIN
+    PERFORM fn_set_connection(conn, p_timeout_seconds => 4);
+    ok := false;
+  EXCEPTION WHEN raise_exception THEN ok := ok AND SQLERRM LIKE '%5 to 3600%';
+  END;
+  ok := ok AND (SELECT timeout_seconds FROM api_connections WHERE connection_id = conn) = 600;
+  v := v || jsonb_build_object('name', 'a_call_gets_the_time_its_connection_allows', 'ok', COALESCE(ok, false));
   RETURN v;
 EXCEPTION WHEN OTHERS THEN
   GET STACKED DIAGNOSTICS v_err = PG_EXCEPTION_CONTEXT;

@@ -17,7 +17,7 @@ A tool cannot be registered until you have chosen its level. The page shows a su
 
 ## Tools that take long
 
-A request to a server is given up after 45 seconds. A tool that takes longer can answer at once with the number of a job and work on ([MCP Tasks](https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/tasks)). Allgres then asks the server from time to time whether the job is done, and the agent or the procedure goes on with the result as if the tool had just answered. There is nothing to set: it is used when the server offers it.
+A request to a server is given up after 45 seconds, or after what you set under **Edit** on the server (**Give up after**, 5 seconds to 1 hour). Until then it holds one of the places for tools ([`ALLGRES_TOOL_CALLS`](configuration.md)). A tool that takes longer can answer at once with the number of a job and work on ([MCP Tasks](https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/tasks)). Allgres then asks the server from time to time whether the job is done, and the agent or the procedure goes on with the result as if the tool had just answered. There is nothing to set: it is used when the server offers it.
 
 - **How often it asks**: as often as the server says (1 second to 1 hour), else after 2 seconds and then less and less often, up to once a minute.
 - **Other work goes on.** A waiting job holds no connection, so there can be many. The task's page under **Activity** shows which tool is at work, since when, and what the server says about it.
@@ -26,7 +26,7 @@ A request to a server is given up after 45 seconds. A tool that takes longer can
 - **A job that ends without a result** (the server no longer knows it, it was cancelled there, it asks for more input, or it is not done within 24 hours): for a tool that only reads, an error. For any other tool nobody knows what was done, so it is never sent again by itself and a person is asked to look.
 - An agent with a limit on the length of its turns (`max_turn_seconds`) is held to it while it waits too.
 
-A server that does not offer this works as before, within 45 seconds.
+A server that does not offer this has to answer within the time set for it.
 
 ## When a server changes
 

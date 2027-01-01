@@ -12,7 +12,7 @@
 //! such an answer also carries `allgres_wire`, and the questions bring it back.
 
 use crate::outbound::read_response;
-use crate::{truncate_utf8, MAX_RESPONSE_BYTES};
+use crate::{truncate_utf8, HTTP_TIMEOUT, MAX_RESPONSE_BYTES};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
@@ -44,6 +44,8 @@ struct Server<'a> {
     agent: &'a ureq::Agent,
     url: &'a str,
     headers: Option<&'a Map<String, Value>>,
+    /// For the tool itself. What is asked around it is short.
+    limit: Duration,
 }
 
 /// What the handshake settled: {"version": ..., "session": ...}.
@@ -52,7 +54,8 @@ type Wire = Value;
 impl Server<'_> {
     fn send(&self, wire: &Wire, body: &Value) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
         let method = body.get("method").and_then(Value::as_str).unwrap_or("tools/call");
-        let mut req = self.agent.post(self.url).header("mcp-method", method);
+        let limit = if method == "tools/call" { self.limit } else { HTTP_TIMEOUT };
+        let mut req = self.agent.post(self.url).config().timeout_global(Some(limit)).build().header("mcp-method", method);
         let name = body.pointer("/params/name").or_else(|| body.pointer("/params/taskId")).and_then(Value::as_str);
         // A header cannot carry every name; a server that routes on it says so.
         if let Some(n) = name.filter(|n| n.bytes().all(|b| (0x20..0x7f).contains(&b))) {
@@ -143,8 +146,9 @@ pub(crate) fn mcp_exchange(
     headers: Option<&Map<String, Value>>,
     body: &Value,
     known: Option<&Value>,
+    limit: Duration,
 ) -> (i32, String) {
-    let server = Server { agent, url, headers };
+    let server = Server { agent, url, headers, limit };
     if let Some(wire) = known.filter(|w| w.get("version").is_some_and(Value::is_string)) {
         let answer = server.ask(wire, body);
         // The session is over: make a new one. Only questions come here, so
