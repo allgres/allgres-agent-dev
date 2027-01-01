@@ -28,7 +28,7 @@ A call to a model is given up after 45 seconds. **Give up after** in the
 provider's form (`timeout_seconds`, 5 seconds to 1 hour) changes that, for
 example for a slow local model. It holds for agents, rooms, the model steps of
 procedures and trials of models; connection tests and `fn_llm_complete` always
-have 45 seconds. 
+have 45 seconds.
 **Calls at once** on the same page (`settings.set_calls`) is how many calls to
 models, and how many to tools and APIs, may be on their way at the same time
 for all agents together: 4 each unless changed, 1 to 64. More wait their turn.
