@@ -75,6 +75,8 @@ CREATE TABLE IF NOT EXISTS allgres_private.mcp_tools (
   last_seen_scan         uuid,
   first_seen_at          timestamptz NOT NULL DEFAULT now(),
   updated_at             timestamptz NOT NULL DEFAULT now(),
+  -- The server can work on it without holding the connection (execution.taskSupport).
+  takes_tasks            boolean NOT NULL DEFAULT false,
   PRIMARY KEY (connection_id, tool_name),
   -- Write and physical tools are never allowed to run without approval.
   CHECK (risk IS NULL OR risk = 'read' OR approval = 'required')
@@ -144,10 +146,12 @@ $fn$;
 -- The request that runs one tool, and what came of it: {"result": ...}, or
 -- {"error": "http|invalid_json|rpc|tool", "message": ...}. JSON-RPC and MCP both
 -- report a failure inside a successful HTTP response.
-CREATE OR REPLACE FUNCTION allgres_private.mcp_call_body(p_tool text, p_args jsonb)
+CREATE OR REPLACE FUNCTION allgres_private.mcp_call_body(p_tool text, p_args jsonb, p_task boolean DEFAULT false)
 RETURNS jsonb LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $fn$
   SELECT jsonb_build_object('jsonrpc', '2.0', 'id', 1, 'method', 'tools/call',
-    'params', jsonb_build_object('name', p_tool, 'arguments', COALESCE(p_args, '{}'::jsonb)))
+    'params', jsonb_build_object('name', p_tool, 'arguments', COALESCE(p_args, '{}'::jsonb))
+      -- Ask for a number instead of a wait (sql/mcp_tasks.sql); kept for a day.
+      || CASE WHEN p_task THEN '{"task":{"ttl":86400000}}'::jsonb ELSE '{}'::jsonb END)
 $fn$;
 
 CREATE OR REPLACE FUNCTION allgres_private.mcp_call_outcome(p_status int, p_body text)
@@ -196,10 +200,8 @@ BEGIN
 END;
 $fn$;
 
--- The tools/list request every discovery sends. _meta carries the protocol
--- version and client identity the 2026-07-28 revision asks for on every
--- request; a server that still expects the older initialize handshake gets it
--- from the worker and ignores _meta.
+-- The tools/list request every discovery sends. For a server of the 2026-07-28
+-- revision the worker writes _meta itself (src/mcp.rs).
 CREATE OR REPLACE FUNCTION allgres_private.mcp_list_request(p_cursor text)
 RETURNS jsonb
 LANGUAGE sql
@@ -473,6 +475,8 @@ BEGIN
                         ELSE v_old.status END
       WHERE connection_id = c.connection_id AND tool_name = v_name;
     END IF;
+    UPDATE allgres_private.mcp_tools SET takes_tasks = COALESCE(v_tool->'execution'->>'taskSupport' IN ('optional', 'required'), false)
+    WHERE connection_id = c.connection_id AND tool_name = v_name;
   END LOOP;
 
   v_next := NULLIF(v_parsed->'result'->>'nextCursor', '');

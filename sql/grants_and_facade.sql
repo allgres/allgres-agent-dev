@@ -326,7 +326,7 @@ REVOKE ALL ON FUNCTION allgres_public.fn_next_step(uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION allgres_public.fn_submit_result(uuid, jsonb) FROM PUBLIC;
 REVOKE ALL ON FUNCTION allgres_public.fn_pump(text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION allgres_public.fn_dispatch_tasks() FROM PUBLIC;
-REVOKE ALL ON FUNCTION allgres_public.fn_claim_outbound(int, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION allgres_public.fn_claim_outbound(int, text, int) FROM PUBLIC;
 REVOKE ALL ON FUNCTION allgres_public.fn_complete_outbound(uuid, int, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION allgres_public.fn_claim_sql(int) FROM PUBLIC;
 REVOKE ALL ON FUNCTION allgres_public.fn_complete_sql(uuid, boolean, jsonb, int, boolean, text) FROM PUBLIC;
@@ -352,7 +352,7 @@ GRANT EXECUTE ON FUNCTION allgres_public.fn_next_step(uuid) TO worker;
 GRANT EXECUTE ON FUNCTION allgres_public.fn_submit_result(uuid, jsonb) TO worker;
 GRANT EXECUTE ON FUNCTION allgres_public.fn_pump(text) TO worker;
 GRANT EXECUTE ON FUNCTION allgres_public.fn_dispatch_tasks() TO worker;
-GRANT EXECUTE ON FUNCTION allgres_public.fn_claim_outbound(int, text) TO worker;
+GRANT EXECUTE ON FUNCTION allgres_public.fn_claim_outbound(int, text, int) TO worker;
 GRANT EXECUTE ON FUNCTION allgres_public.fn_complete_outbound(uuid, int, text) TO worker;
 GRANT EXECUTE ON FUNCTION allgres_public.fn_claim_sql(int) TO worker;
 GRANT EXECUTE ON FUNCTION allgres_public.fn_complete_sql(uuid, boolean, jsonb, int, boolean, text) TO worker;
@@ -1556,7 +1556,12 @@ BEGIN
           SELECT jsonb_agg(to_jsonb(q) ORDER BY q.created_at)
           FROM (
             SELECT t.task_id, t.parent_task_id, t.agent_id, ta.name AS agent, t.delegation_depth,
-                   t.status, t.step_count, t.output, t.error, t.created_at, t.updated_at
+                   t.status, t.step_count, t.output, t.error, t.created_at, t.updated_at,
+                   -- A tool its server is still working on (sql/mcp_tasks.sql).
+                   (SELECT jsonb_build_object('tool', f.name, 'since', j.started_at, 'note', j.note)
+                    FROM allgres_private.outbound_calls o JOIN allgres_private.mcp_jobs j USING (call_id)
+                    LEFT JOIN allgres_private.functions f ON f.function_id = o.procedure_function_id
+                    WHERE o.task_id = t.task_id AND o.status = 'in_flight' AND j.ask_at IS NOT NULL LIMIT 1) AS outside
             FROM allgres_private.tasks t
             JOIN allgres_private.agents ta ON ta.agent_id = t.agent_id
             WHERE t.session_id = v_id
@@ -1778,6 +1783,7 @@ BEGIN
             'is_enabled', p.is_enabled,
             'allow_private_network', p.allow_private_network,
             'response_format_json_object', p.response_format_json_object,
+            'timeout_seconds', p.timeout_seconds,
             'oauth_auth_url', p.oauth_auth_url,
             'oauth_flow', p.oauth_flow,
             'oauth_device_url', p.oauth_device_url,
@@ -1865,7 +1871,8 @@ BEGIN
         NULLIF(p_request->>'oauth_client_secret',''),
         NULLIF(p_request->>'embedding_model',''),
         CASE WHEN p_request ? 'response_format_json_object'
-             THEN (p_request->>'response_format_json_object')::boolean ELSE NULL END
+             THEN (p_request->>'response_format_json_object')::boolean ELSE NULL END,
+        NULLIF(p_request->>'timeout_seconds','')::int
       );
       IF NULLIF(p_request->>'api_key','') IS NOT NULL THEN
         PERFORM allgres_public.fn_set_provider_secret(v_id, p_request->>'api_key');
@@ -1956,7 +1963,7 @@ BEGIN
           'auth_kind', c.auth_kind,
           'is_enabled', c.is_enabled,
           'allow_private_network', c.allow_private_network,
-          'cost_per_call_usd',c.cost_per_call_usd,
+          'cost_per_call_usd',c.cost_per_call_usd, 'timeout_seconds', c.timeout_seconds,
           'kind', c.kind, 'health', c.health, 'health_checked_at', c.health_checked_at,
           'health_detail', c.health_detail,
           'testing', EXISTS (SELECT 1 FROM allgres_private.mcp_probes mp
@@ -2315,7 +2322,8 @@ BEGIN
         CASE WHEN p_request ? 'is_enabled' THEN (p_request->>'is_enabled')::boolean ELSE NULL END,
         CASE WHEN p_request ? 'allow_private_network'
              THEN (p_request->>'allow_private_network')::boolean ELSE NULL END,
-        CASE WHEN p_request ? 'cost_per_call_usd' THEN (p_request->>'cost_per_call_usd')::numeric ELSE NULL END
+        CASE WHEN p_request ? 'cost_per_call_usd' THEN (p_request->>'cost_per_call_usd')::numeric ELSE NULL END,
+        NULLIF(p_request->>'timeout_seconds','')::int
       );
       IF NULLIF(p_request->>'api_key','') IS NOT NULL THEN
         PERFORM allgres_public.fn_set_connection_secret(v_id, p_request->>'api_key');

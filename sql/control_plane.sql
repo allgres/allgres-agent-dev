@@ -1605,6 +1605,10 @@ CREATE TABLE IF NOT EXISTS allgres_private.llm_providers (
 ALTER TABLE allgres_private.llm_providers
   ADD COLUMN IF NOT EXISTS allow_private_network boolean NOT NULL DEFAULT false;
 
+-- How long a call may take before it is given up.
+ALTER TABLE allgres_private.llm_providers
+  ADD COLUMN IF NOT EXISTS timeout_seconds int NOT NULL DEFAULT 45 CHECK (timeout_seconds BETWEEN 5 AND 3600);
+
 -- What a provider is *for*: a 'chat' provider serves an agent's own turns
 -- (llm_config.provider on a policy) the same as before this column existed;
 -- an 'embedding' provider exists only to turn text into a vector for
@@ -2095,6 +2099,10 @@ CREATE TABLE IF NOT EXISTS allgres_private.api_connections (
   updated_at            timestamptz NOT NULL DEFAULT now()
 );
 
+-- As llm_providers.timeout_seconds.
+ALTER TABLE allgres_private.api_connections
+  ADD COLUMN IF NOT EXISTS timeout_seconds int NOT NULL DEFAULT 45 CHECK (timeout_seconds BETWEEN 5 AND 3600);
+
 -- Never returned by list functions, same as llm_secrets -- operator writes
 -- via fn_set_connection_secret only.
 CREATE TABLE IF NOT EXISTS allgres_private.api_connection_secrets (
@@ -2291,6 +2299,8 @@ ALTER TABLE allgres_private.outbound_calls ADD CONSTRAINT outbound_calls_kind_ch
 -- which step asked and which stored wait the answer belongs to. No foreign key:
 -- the row outlives both, and procedure_waits is not part of a backup.
 ALTER TABLE allgres_private.outbound_calls ADD COLUMN IF NOT EXISTS procedure_step text;
+-- What its provider or connection allowed when it was sent, for fn_watchdog.
+ALTER TABLE allgres_private.outbound_calls ADD COLUMN IF NOT EXISTS timeout_seconds int;
 ALTER TABLE allgres_private.outbound_calls ADD COLUMN IF NOT EXISTS procedure_wait_id uuid;
 CREATE INDEX IF NOT EXISTS outbound_calls_procedure_wait_idx
   ON allgres_private.outbound_calls (procedure_wait_id) WHERE procedure_wait_id IS NOT NULL;
@@ -5152,7 +5162,8 @@ BEGIN
       -- destination and which remote tool, the agent supplies the
       -- request content" split, same as http_request's own connection.
       v_req_headers := jsonb_build_object('accept', 'application/json, text/event-stream', 'content-type', 'application/json');
-      v_req_body := allgres_private.mcp_call_body(v_args->>'tool', v_orig_args);
+      v_req_body := allgres_private.mcp_call_body(v_args->>'tool', v_orig_args,
+        allgres_private.mcp_tool_takes_tasks(v_procedure_function.function_id));
 
     ELSE
       -- 'http_request': method/headers/body, and an optional named
@@ -6753,7 +6764,9 @@ BEGIN
 END;
 $fn$;
 
-CREATE OR REPLACE FUNCTION allgres_public.fn_claim_outbound(p_limit int DEFAULT 4, p_fallback_key text DEFAULT NULL)
+-- p_limit: how many calls to models; p_tools: how many to anything else (as many
+-- when not given). The worker has threads for each.
+CREATE OR REPLACE FUNCTION allgres_public.fn_claim_outbound(p_limit int DEFAULT 4, p_fallback_key text DEFAULT NULL, p_tools int DEFAULT NULL)
 RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -6765,8 +6778,16 @@ DECLARE
   v_n int := 0;
   v_headers jsonb;
   v_key text;
+  v_models int := LEAST(COALESCE(p_limit, 4), 64);
+  v_tools int := LEAST(COALESCE(p_tools, p_limit, 4), 64);
 BEGIN
   PERFORM set_config('statement_timeout', '2000', true);
+  -- Questions about jobs a server is still working on go first, but leave half
+  -- of the room to new calls. The odd one goes to whoever waits longer.
+  v_out := allgres_private.claim_mcp_jobs(v_tools / 2 + CASE WHEN v_tools % 2 = 1
+    AND (SELECT min(ask_at) FROM allgres_private.mcp_jobs WHERE ask_at <= now())
+      < COALESCE((SELECT min(created_at) FROM allgres_private.outbound_calls WHERE status = 'queued' AND kind IN ('mcp', 'function')), 'infinity') THEN 1 ELSE 0 END);
+  v_n := jsonb_array_length(v_out);
   -- The task-status join is defense in depth against fn_cancel_session (or a
   -- watchdog terminal transition) racing a row from 'queued' to claimable
   -- between when it was inserted and when this runs: a call whose task is no
@@ -6774,12 +6795,15 @@ BEGIN
   -- not -- fn_complete_outbound already discards its result in that case,
   -- but by then the request has left the process.
   FOR r IN
+    SELECT c.* FROM (VALUES (false, v_models), (true, v_tools - v_n)) line(tools, room) CROSS JOIN LATERAL (
     SELECT o.call_id, o.task_id, o.kind, o.function, o.url, o.method, o.request_headers, o.request_body,
-           o.allow_private, o.provider_id, o.connection_id, o.auth_kind, p.name AS provider_name
+           o.allow_private, o.provider_id, o.connection_id, o.auth_kind, p.name AS provider_name,
+           COALESCE(p.timeout_seconds, n.timeout_seconds, 45) AS timeout_seconds
     FROM allgres_private.outbound_calls o
     JOIN allgres_private.tasks t ON t.task_id = o.task_id
     LEFT JOIN allgres_private.llm_providers p ON p.provider_id = o.provider_id
-    WHERE o.status = 'queued' AND t.status = 'running'
+    LEFT JOIN allgres_private.api_connections n ON n.connection_id = o.connection_id
+    WHERE o.status = 'queued' AND t.status = 'running' AND line.tools = (o.kind IN ('mcp', 'function'))
       -- Do not send an expired OAuth token. fn_claim_oauth runs on the same
       -- worker loop and queues/claims its refresh; this LLM row remains
       -- durable and becomes claimable as soon as the rotated token lands.
@@ -6790,11 +6814,11 @@ BEGIN
       ))
     ORDER BY o.created_at
     FOR UPDATE OF o SKIP LOCKED
-    LIMIT GREATEST(1, LEAST(COALESCE(p_limit, 4), 16))
+    LIMIT GREATEST(0, line.room)) c
   LOOP
     IF NOT allgres_private.guard_queued_call('outbound_calls', r.call_id) THEN CONTINUE; END IF;
     UPDATE allgres_private.outbound_calls
-    SET status = 'in_flight', updated_at = now()
+    SET status = 'in_flight', updated_at = now(), timeout_seconds = r.timeout_seconds
     WHERE call_id = r.call_id;
 
     -- The credential is resolved and injected right here, into the response
@@ -6835,7 +6859,8 @@ BEGIN
       'method', r.method,
       'headers', v_headers,
       'body', r.request_body,
-      'allow_private', r.allow_private
+      'allow_private', r.allow_private,
+      'timeout_seconds', r.timeout_seconds
     ));
     v_n := v_n + 1;
   END LOOP;
@@ -7488,6 +7513,7 @@ DECLARE
   v_requester uuid;
   v_expected_model text;
   v_mcp_fname text;
+  v_job jsonb;
 BEGIN
   PERFORM set_config('statement_timeout', '2000', true);
 
@@ -7498,6 +7524,17 @@ BEGIN
 
   IF NOT FOUND THEN
     RAISE EXCEPTION 'fn_complete_outbound: not found' USING ERRCODE = 'P0001';
+  END IF;
+
+  -- A tool that takes long (sql/mcp_tasks.sql).
+  IF c.kind = 'mcp' THEN
+    v_job := allgres_private.take_mcp_job(c, p_status, p_body);
+    IF v_job ? 'wait' THEN
+      RETURN jsonb_build_object('call_id', p_call_id, 'submit', jsonb_build_object('action', 'wait'));
+    ELSIF v_job IS NOT NULL THEN
+      p_status := (v_job->>'status')::int;
+      p_body := v_job->>'body';
+    END IF;
   END IF;
 
   -- Fencing: a call only ever completes from 'in_flight'. If it isn't
@@ -7522,7 +7559,7 @@ BEGIN
      AND NOT EXISTS (SELECT 1 FROM allgres_private.procedure_waits w WHERE w.wait_id = c.procedure_wait_id AND NOT w.writes) THEN
     UPDATE allgres_private.outbound_calls SET response_status = p_status,
       response_body = left(COALESCE(p_body, ''), 200000) WHERE call_id = p_call_id;
-    PERFORM allgres_private.pause_ambiguous_outbound(p_call_id, 'transport_or_server_result_unknown');
+    PERFORM allgres_private.pause_ambiguous_outbound(p_call_id, COALESCE(v_job->>'reason', 'transport_or_server_result_unknown'));
     RETURN jsonb_build_object('call_id', p_call_id, 'submit', jsonb_build_object('action', 'wait'));
   END IF;
 
@@ -7880,7 +7917,10 @@ BEGIN
     SELECT call_id, task_id, kind, method, function, url, procedure_wait_id
     FROM allgres_private.outbound_calls
     WHERE status = 'in_flight'
-      AND updated_at < now() - make_interval(secs => GREATEST(15, COALESCE(p_timeout_seconds, 90)))
+      -- One that may take longer than the usual 45 seconds gets that much more.
+      AND updated_at < now() - make_interval(secs => GREATEST(15, COALESCE(p_timeout_seconds, 90)) + GREATEST(0, COALESCE(timeout_seconds, 45) - 45))
+      -- Its server is still working on it.
+      AND NOT EXISTS (SELECT 1 FROM allgres_private.mcp_jobs j WHERE j.call_id = outbound_calls.call_id AND j.ask_at IS NOT NULL)
     FOR UPDATE SKIP LOCKED
   LOOP
     -- outcome = 'failure' for any 'llm' call this feature scores at all --

@@ -16,6 +16,45 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 #[test]
+fn calls_at_once_is_a_number_in_range_or_the_default() {
+    use crate::config::calls_at_once;
+    assert_eq!(calls_at_once(None), Ok(4));
+    assert_eq!(calls_at_once(Some(" 12 ")), Ok(12));
+    assert_eq!(calls_at_once(Some("64")), Ok(64));
+    for bad in ["0", "65", "-1", "many", "4.5"] {
+        assert_eq!(calls_at_once(Some(bad)), Err(4), "{bad}");
+    }
+}
+
+#[test]
+fn mcp_server_that_hangs_up_on_an_unknown_question_is_still_greeted() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("test listener");
+    let port = listener.local_addr().expect("address").port();
+    let server = std::thread::spawn(move || loop {
+        let (mut stream, _) = listener.accept().expect("MCP request");
+        stream.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
+        let mut seen = String::new();
+        let mut buf = [0u8; 4096];
+        while !seen.contains("server/discover") && !seen.contains("\"initialize\"") {
+            let n = stream.read(&mut buf).expect("read");
+            assert!(n > 0, "{seen}");
+            seen.push_str(&String::from_utf8_lossy(&buf[..n]));
+        }
+        if seen.contains("\"initialize\"") {
+            write!(stream, "HTTP/1.1 403 Forbidden\r\nContent-Length: 2\r\nConnection: close\r\n\r\nno").expect("answer");
+            return;
+        }
+    });
+    let call = serde_json::json!({
+        "kind": "mcp", "url": format!("http://127.0.0.1:{port}/mcp"), "allow_private": true,
+        "body": {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ping","arguments":{}}}
+    });
+    assert_eq!(crate::outbound::perform_http("mcp-hangup", &call), (403, "no".to_string()));
+    server.join().expect("MCP fixture");
+}
+
+#[test]
 fn mcp_streamable_http_negotiates_and_carries_session() {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
@@ -23,7 +62,7 @@ fn mcp_streamable_http_negotiates_and_carries_session() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("test listener");
     let port = listener.local_addr().expect("address").port();
     let server = std::thread::spawn(move || {
-        for step in 0..3 {
+        for step in 0..8 {
             let (mut stream, _) = listener.accept().expect("MCP request");
             stream.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
             let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
@@ -47,24 +86,23 @@ fn mcp_streamable_http_negotiates_and_carries_session() {
             let mut body = vec![0; content_length];
             reader.read_exact(&mut body).expect("body");
             let message: serde_json::Value = serde_json::from_slice(&body).expect("JSON-RPC");
-            let (status, response) = match step {
-                0 => {
-                    assert_eq!(message["method"], "initialize");
-                    assert_eq!(session, None);
-                    ("200 OK", r#"{"jsonrpc":"2.0","id":"allgres-initialize","result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"fixture","version":"1"}}}"#)
-                }
-                1 => {
-                    assert_eq!(message["method"], "notifications/initialized");
-                    assert_eq!(session.as_deref(), Some("test-session"));
-                    ("202 Accepted", "")
-                }
-                _ => {
-                    assert_eq!(message["method"], "tools/call");
-                    assert_eq!(session.as_deref(), Some("test-session"));
+            assert_eq!(session.as_deref(), [None, None, Some("s1"), Some("s1"), Some("old"), None, Some("s1"), Some("s1")][step]);
+            let method = message["method"].as_str().unwrap_or("");
+            assert_eq!(method, ["server/discover", "initialize", "notifications/initialized", "tools/call",
+                "tasks/get", "initialize", "notifications/initialized", "tasks/get"][step]);
+            let (status, response) = match (step, method) {
+                (0, _) => ("400 Bad Request", ""),
+                (4, _) => ("404 Not Found", ""),
+                (_, "initialize") => ("200 OK", r#"{"jsonrpc":"2.0","id":"allgres-initialize","result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"fixture","version":"1"}}}"#),
+                (_, "notifications/initialized") => ("202 Accepted", ""),
+                (_, "tools/call") => {
+                    // This server does not say it takes tasks, whatever the tool said.
+                    assert_eq!(message["params"], serde_json::json!({"name":"ping","arguments":{}}));
                     ("200 OK", r#"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"ok"}]}}"#)
                 }
+                _ => ("200 OK", r#"{"jsonrpc":"2.0","id":"allgres-get","result":{"taskId":"n","status":"working"}}"#),
             };
-            let headers = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nMcp-Session-Id: test-session\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", response.len());
+            let headers = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nMcp-Session-Id: s1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", response.len());
             stream.write_all(headers.as_bytes()).expect("response headers");
             stream.write_all(response.as_bytes()).expect("response body");
         }
@@ -72,11 +110,21 @@ fn mcp_streamable_http_negotiates_and_carries_session() {
     let call = serde_json::json!({
         "kind": "mcp", "url": format!("http://127.0.0.1:{port}/mcp"),
         "allow_private": true,
-        "body": {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ping","arguments":{}}}
+        "body": {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ping","arguments":{},"task":{"ttl":1}}}
     });
     let (status, body) = crate::outbound::perform_http("mcp-test", &call);
     assert_eq!(status, 200, "{body}");
     assert!(body.contains("\"text\":\"ok\""));
+    // A question on a session that is over: a new one is made, and told.
+    let ask = serde_json::json!({
+        "kind": "mcp", "url": format!("http://127.0.0.1:{port}/mcp"), "allow_private": true,
+        "wire": {"version": "2025-06-18", "session": "old"},
+        "body": {"jsonrpc":"2.0","id":"allgres-get","method":"tasks/get","params":{"taskId":"n"}}
+    });
+    let (status, body) = crate::outbound::perform_http("mcp-test", &ask);
+    assert_eq!(status, 200, "{body}");
+    let answer: serde_json::Value = serde_json::from_str(&body).expect("JSON");
+    assert_eq!(answer["allgres_wire"], serde_json::json!({"version": "2025-06-18", "session": "s1"}));
     server.join().expect("fixture server");
 }
 

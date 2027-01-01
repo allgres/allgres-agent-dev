@@ -20,7 +20,7 @@ async function login(page, username, password) {
   await page.locator('#liGo').click();
   await expect(page.locator('#whoami')).toContainText(username);
 }
-const HUB = { Chat: ['Chat', 'Chat'], Agents: ['Agents'], Activity: ['Activity', 'Activity'], Schedules: ['Activity', 'Schedules'], 'Kinds of work': ['Kinds of work'], 'Models & prices': ['Connections', 'Models & prices'] };
+const HUB = { APIs: ['Connections', 'APIs'], Chat: ['Chat', 'Chat'], Agents: ['Agents'], Activity: ['Activity', 'Activity'], Schedules: ['Activity', 'Schedules'], 'Kinds of work': ['Kinds of work'], 'Models & prices': ['Connections', 'Models & prices'] };
 async function go(page, label) {
   const [nav, tab] = HUB[label] || [label];
   await page.locator('#nav').getByRole('button', { name: nav, exact: true }).click();
@@ -647,4 +647,65 @@ test('an agent\'s work goes to the cheapest model that gets every run right, and
   await page.locator('#stUndo').click();
   await expect(page.locator('#stUndo')).toHaveCount(0);
   expect((await run()).output.answer).toBe('all is well');
+});
+
+test('a tool that takes long is shown at work on its server, and the task goes on with its result', async ({ page }) => {
+  test.setTimeout(90000);
+  const S = Date.now().toString(36);
+  await login(page, 'ui_admin', 'ui-admin-password');
+  await seed(page);
+  const agent = await makeAgent(page, 'fx_long' + S, 'Answers briefly.');
+  const conn = need(await api(page, { action: 'mcp.connect', name: 'fx_long_' + S, base_url: baseURL + '/mock/mcp-tasks-2026', auth_kind: 'none', allow_private_network: true })).connection_id;
+  const tool = async () => (await api(page, { action: 'mcp.tools', connection_id: conn })).tools.find(t => t.tool_name === 'get_status');
+  await expect.poll(async () => !!(await tool()), { timeout: 20000 }).toBe(true);
+  need(await api(page, { action: 'mcp.tool_risk', connection_id: conn, tool: 'get_status', risk: 'read' }));
+  need(await api(page, { action: 'mcp.tool_register', connection_id: conn, tool: 'get_status' }));
+  const fn = await tool();
+  const name = 'fx_long_' + S;
+  const id = need(await api(page, { action: 'procedures.create', name, content: 'Asks a slow tool.',
+    body: `BEGIN p_result := jsonb_build_object('answer', allgres_private.fn_call('${fn.function_name}', '{"job":12,"id":"${name}"}')); END` })).procedure_id;
+  need(await api(page, { action: 'functions.bind', procedure_id: id, function_id: fn.function_id }));
+  await expect.poll(async () => (await api(page, { action: 'procedures.get', procedure_id: id })).procedure.build_status, { timeout: 20000 }).toBe('built');
+  need(await api(page, { action: 'permissions.grant', agent_id: agent, type: 'procedure', ref: name }));
+  const goal = 'Ask the slow tool ' + S;
+  const sched = need(await api(page, { action: 'schedules.create', name, agent_id: agent, goal, interval_seconds: 86400, procedure_id: id, enabled: false })).schedule_id;
+  const session = need(await api(page, { action: 'schedules.run_now', schedule_id: sched })).session_id;
+  await expect.poll(async () => (await api(page, { action: 'sessions.get', session_id: session })).tasks.some(t => t.outside), { timeout: 20000 }).toBe(true);
+
+  await go(page, 'Activity');
+  await page.locator(`#view .openThread[data-id="${session}"]`).first().click();
+  const line = page.locator('.outsideJob');
+  await expect(line).toContainText('get_status is working on its own server since');
+  await expect(line).toContainText('mock is busy');
+  const s = await finished(page, session);
+  expect(s.tasks[0].status).toBe('completed');
+  expect(JSON.stringify(s.tasks[0])).toContain('mock get_status finished');
+  expect(s.tasks[0].outside).toBeFalsy();
+});
+
+test('how long a call may take is set in the form of a provider and of a connection', async ({ page }) => {
+  const S = Date.now().toString(36);
+  await login(page, 'ui_admin', 'ui-admin-password');
+  await seed(page);
+  const conn = need(await api(page, { action: 'connections.create', name: 'fx_time_' + S, base_url: baseURL + '/mock', allow_private_network: true })).connection_id;
+  const provider = async () => (await api(page, { action: 'settings.get' })).providers.find(p => p.name === 'fx_mock').timeout_seconds;
+  const connection = async () => (await api(page, { action: 'connections.list' })).connections.find(c => c.connection_id === conn).timeout_seconds;
+  expect([await provider(), await connection()]).toEqual([45, 45]);
+
+  await go(page, 'Models & prices');
+  await page.locator('#view details', { hasText: 'fx_mock' }).first().locator('.editProvider').click();
+  await expect(page.locator('#pTimeout')).toHaveValue('45');
+  await page.locator('#pTimeout').fill('4');
+  await page.locator('#saveP').click();
+  await expect(page.getByText('a call can be given 5 to 3600 seconds')).toBeVisible();
+  await page.locator('#pTimeout').fill('600');
+  await page.locator('#saveP').click();
+  await expect.poll(provider).toBe(600);
+  need(await api(page, { action: 'provider.update', provider_id: (await api(page, { action: 'settings.get' })).providers.find(p => p.name === 'fx_mock').provider_id, timeout_seconds: 45 }));
+
+  await go(page, 'APIs');
+  await page.locator('#view tr', { hasText: 'fx_time_' + S }).getByRole('button', { name: 'Edit' }).click();
+  await page.locator('#cTimeout').fill('120');
+  await page.locator('#saveConn').click();
+  await expect.poll(connection).toBe(120);
 });

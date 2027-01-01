@@ -1362,7 +1362,11 @@
    "{0} agents": "에이전트 {0}개",
    "{0} project": "프로젝트 {0}개",
    "{0} projects": "프로젝트 {0}개",
-   "Click to read all": "눌러서 전체 보기"
+   "Click to read all": "눌러서 전체 보기",
+   "{0} is working on its own server since {1}. The task goes on when it is done.": "{0} 도구가 {1}부터 자기 서버에서 일하고 있습니다. 끝나면 작업이 이어집니다.",
+   "Give up after (seconds)": "기다릴 시간(초)",
+   "5 to 3600. How long one call may take. A slow local model may need more than the usual 45.": "5~3600. 호출 한 번이 걸려도 되는 시간입니다. 느린 로컬 모델은 기본값 45초보다 길게 잡아야 할 수 있습니다.",
+   "5 to 3600. How long one call may take. A slow tool may need more than the usual 45.": "5~3600. 호출 한 번이 걸려도 되는 시간입니다. 느린 도구는 기본값 45초보다 길게 잡아야 할 수 있습니다."
   }
  }
 }

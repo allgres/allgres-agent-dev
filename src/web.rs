@@ -414,6 +414,113 @@ fn stream_events(s: &mut TcpStream, cfg: &WebConfig, session_token: &str) {
     }
 }
 
+static MOCK_ARRIVED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// The part of the mock MCP servers that works on a call after answering it.
+/// `modern`: the 2026-07-28 extension, where the server decides; else the
+/// 2025-11-25 way, where the caller asks for it. None: answer as usual.
+/// Arguments: "job": seconds it takes, or "fail" / "lost" / "input" / "cancelled"
+/// for one that ends so; "id": counted in MOCK_ARRIVED, and as "cancel <id>".
+fn mock_mcp_task(modern: bool, r: &HttpRequest, method: &str, req: &Value) -> Option<(&'static str, Value)> {
+    static JOBS: Mutex<Vec<(Instant, Value)>> = Mutex::new(Vec::new());
+    let id = req.get("id").cloned().unwrap_or(Value::Null);
+    let error = |code: i64, message: &str| json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}});
+    let result = |v: Value| Some(("200 OK", json!({"jsonrpc": "2.0", "id": id, "result": v})));
+    let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+    if modern {
+        let meta = &params["_meta"];
+        let named = params.get("name").or_else(|| params.get("taskId")).and_then(Value::as_str);
+        if r.header("mcp-protocol-version") != Some("2026-07-28")
+            || meta["io.modelcontextprotocol/protocolVersion"] != "2026-07-28"
+            || r.header("mcp-method") != Some(method)
+            || r.header("mcp-name") != named
+        {
+            return Some(("400 Bad Request", error(-32020, "headers and _meta do not match")));
+        }
+        if meta.pointer("/io.modelcontextprotocol~1clientCapabilities/extensions/io.modelcontextprotocol~1tasks").is_none() {
+            return Some(("400 Bad Request", error(-32021, "Missing required client capability")));
+        }
+    } else if method == "initialize" {
+        return result(json!({"protocolVersion": "2025-11-25", "serverInfo": {"name": "allgres-mock-tasks", "version": "1"},
+            "capabilities": {"tools": {}, "tasks": {"cancel": {}, "requests": {"tools": {"call": {}}}}}}));
+    } else if r.header("mcp-session-id") != Some("mock-session") || r.header("mcp-protocol-version") != Some("2025-11-25") {
+        return Some(("404 Not Found", error(-32001, "Session not found")));
+    }
+    if modern && method == "server/discover" {
+        return result(json!({"resultType": "complete", "supportedVersions": ["2026-07-28"], "serverInfo": {"name": "allgres-mock-tasks", "version": "1"},
+            "capabilities": {"tools": {}, "extensions": {"io.modelcontextprotocol/tasks": {}}}}));
+    }
+    if method == "tools/list" && !modern {
+        return result(json!({"tools": [
+            {"name": "get_status", "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": true}, "execution": {"taskSupport": "optional"}},
+            {"name": "move_arm", "inputSchema": {"type": "object"}, "execution": {"taskSupport": "required"}},
+            {"name": "frobnicate", "inputSchema": {"type": "object"}}]}));
+    }
+    let shown = |n: usize, status: &str| if modern {
+        json!({"taskId": format!("job-{n}"), "status": status, "statusMessage": "mock is busy", "ttlMs": null, "pollIntervalMs": 1000})
+    } else {
+        json!({"taskId": format!("job-{n}"), "status": status, "statusMessage": "mock is busy", "ttl": 60000, "pollInterval": 1000})
+    };
+    let mut jobs = JOBS.lock().ok()?;
+    if method == "tools/call" {
+        let args = &params["arguments"];
+        if args.get("job").is_none() || !modern && params.get("task").is_none() {
+            return (!modern && params["name"] == "move_arm" && params.get("task").is_none())
+                .then(|| ("200 OK", error(-32601, "this tool must be called as a task")));
+        }
+        if let Some(x) = args.get("id").and_then(Value::as_str) {
+            MOCK_ARRIVED.lock().ok()?.push(x.to_string());
+        }
+        jobs.push((Instant::now(), params.clone()));
+        let mut task = shown(jobs.len() - 1, "working");
+        if modern {
+            task["resultType"] = json!("task");
+            return result(task);
+        }
+        return result(json!({"task": task}));
+    }
+    if !method.starts_with("tasks/") {
+        return None;
+    }
+    let n = params["taskId"].as_str().and_then(|t| t.strip_prefix("job-")).and_then(|n| n.parse::<usize>().ok());
+    let Some((started, call)) = n.and_then(|n| jobs.get(n)) else {
+        return Some(("200 OK", error(-32602, "Task not found")));
+    };
+    let (n, args) = (n.unwrap_or(0), &call["arguments"]);
+    let kind = args["job"].as_str().unwrap_or("");
+    let over = started.elapsed().as_secs_f64() >= args["job"].as_f64().unwrap_or(1.0);
+    let answer = json!({"content": [{"type": "text", "text": format!("mock {} finished", call["name"].as_str().unwrap_or(""))}]});
+    let broke = json!({"code": -32603, "message": "the mock broke"});
+    match method {
+        "tasks/cancel" => {
+            if let (Some(x), Ok(mut arrived)) = (args["id"].as_str(), MOCK_ARRIVED.lock()) {
+                arrived.push(format!("cancel {x}"));
+            }
+            result(json!({"resultType": "complete"}))
+        }
+        "tasks/result" if !modern && over && kind == "fail" => Some(("200 OK", error(-32603, "the mock broke"))),
+        "tasks/result" if !modern && over => result(answer),
+        "tasks/get" => {
+            let status = match (over, kind) {
+                (false, _) => "working",
+                (_, "lost") => return Some(("200 OK", error(-32602, "Task not found"))),
+                (_, "input") => "input_required",
+                (_, "cancelled") => "cancelled",
+                (_, "fail") => "failed",
+                _ => "completed",
+            };
+            let mut t = shown(n, status);
+            if modern && status == "completed" {
+                t["result"] = answer;
+            } else if modern && status == "failed" {
+                t["error"] = broke;
+            }
+            result(t)
+        }
+        _ => Some(("200 OK", error(-32601, "Method not found"))),
+    }
+}
+
 fn handle_web_connection(mut s: TcpStream, cfg: &WebConfig) {
     let peer_ip = s.peer_addr().map(|a| a.ip()).ok();
     if let Some(ip) = peer_ip {
@@ -901,7 +1008,8 @@ fn handle_web_connection(mut s: TcpStream, cfg: &WebConfig) {
     // without an external server. Variants: /mock/mcp (initialize
     // handshake), /mock/mcp-auth (needs "Authorization: Bearer mcp-secret"),
     // /mock/mcp-sse (answers as a text/event-stream), and /mock/mcp-stateless
-    // (no initialize; every request must carry the Mcp-Method header).
+    // (no initialize; every request must carry the Mcp-Method header), and
+    // /mock/mcp-tasks and /mock/mcp-tasks-2026, whose tools take long (mock_mcp_task).
     if path.starts_with("/mock/mcp") {
         if !cfg.mock_enabled || r.method != "POST" {
             respond_json(&mut s, "404 Not Found", "{\"ok\":false,\"error\":\"not_found\"}");
@@ -917,6 +1025,16 @@ fn handle_web_connection(mut s: TcpStream, cfg: &WebConfig) {
         if path == "/mock/mcp-stateless" && r.header("mcp-method") != Some(method.as_str()) {
             respond_json(&mut s, "400 Bad Request", "{\"error\":\"Mcp-Method header required\"}");
             return;
+        }
+        if path.starts_with("/mock/mcp-tasks") {
+            if let Some((status, reply)) = mock_mcp_task(path == "/mock/mcp-tasks-2026", &r, &method, &req) {
+                if method == "initialize" {
+                    respond(&mut s, status, "application/json", &reply.to_string(), "Mcp-Session-Id: mock-session\r\n");
+                } else {
+                    respond_json(&mut s, status, &reply.to_string());
+                }
+                return;
+            }
         }
         let reply = match method.as_str() {
             "initialize" if path == "/mock/mcp-stateless" => {
@@ -944,9 +1062,8 @@ fn handle_web_connection(mut s: TcpStream, cfg: &WebConfig) {
                 // says how many calls so far had an argument "id" of "x", and
                 // "mock": "fail" / "slow" does the call but answers with a server
                 // error, or after 6 seconds.
-                static ARRIVED: Mutex<Vec<String>> = Mutex::new(Vec::new());
                 let mut text = format!("mock {name} ran with {args}");
-                if let Ok(mut arrived) = ARRIVED.lock() {
+                if let Ok(mut arrived) = MOCK_ARRIVED.lock() {
                     if let Some(of) = args.get("count_of").and_then(Value::as_str) {
                         text = json!({"count": arrived.iter().filter(|x| *x == of).count()}).to_string();
                     } else if let Some(x) = args.get("id").and_then(Value::as_str) {

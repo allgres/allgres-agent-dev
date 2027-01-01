@@ -51,9 +51,11 @@ pub(crate) const I18N_PACKS: &[(&str, &str)] = &[
     ("ko", include_str!("../web/i18n/ko.json")),
 ];
 
-/// Outbound HTTP threads, and therefore the maximum number of calls claimed
-/// per pump.  The SQL watchdog timeout must stay above `HTTP_TIMEOUT`.
-pub(crate) const HTTP_THREADS: usize = 4;
+/// How many calls to models, and how many to everything else, are on their way
+/// at once unless ALLGRES_MODEL_CALLS / ALLGRES_TOOL_CALLS say otherwise.
+pub(crate) const DEFAULT_CALLS: usize = 4;
+pub(crate) const MAX_CALLS: usize = 64;
+/// The SQL watchdog timeout must stay above this.
 pub(crate) const HTTP_TIMEOUT: Duration = Duration::from_secs(45);
 pub(crate) const MAX_RESPONSE_BYTES: usize = 200_000;
 
@@ -172,8 +174,10 @@ extension_sql_file!("../sql/conversations.sql", name = "conversations", requires
 extension_sql_file!("../sql/procedure_infer.sql", name = "procedure_infer", requires = ["conversations"]);
 // Outside functions inside a procedure.
 extension_sql_file!("../sql/procedure_fn_call.sql", name = "procedure_fn_call", requires = ["procedure_infer"]);
+// Tools that take long: the server is asked for the result later.
+extension_sql_file!("../sql/mcp_tasks.sql", name = "mcp_tasks", requires = ["procedure_fn_call"]);
 // A schedule that runs a procedure, and a procedure that hands over to its agent (4.4).
-extension_sql_file!("../sql/procedure_schedules.sql", name = "procedure_schedules", requires = ["procedure_fn_call"]);
+extension_sql_file!("../sql/procedure_schedules.sql", name = "procedure_schedules", requires = ["mcp_tasks"]);
 // Kinds of work: verdicts on finished runs, and what the runs look like (A1).
 extension_sql_file!("../sql/work_kinds.sql", name = "work_kinds", requires = ["procedure_schedules"]);
 // Cases, trials and the cheaper model of a procedure's model step (A3).
@@ -185,7 +189,8 @@ extension_sql_file!("../sql/work_trials.sql", name = "work_trials", requires = [
 extension_sql_file!("../sql/selftest_adjust.sql", name = "selftest_adjust", requires = ["work_trials"]);
 extension_sql_file!("../sql/selftest_work_trials.sql", name = "selftest_work_trials", requires = ["selftest_adjust"]);
 extension_sql_file!("../sql/selftest_fn_call.sql", name = "selftest_fn_call", requires = ["selftest_work_trials"]);
-extension_sql_file!("../sql/selftest.sql", requires = ["selftest_fn_call"]);
+extension_sql_file!("../sql/selftest_mcp_tasks.sql", name = "selftest_mcp_tasks", requires = ["selftest_fn_call"]);
+extension_sql_file!("../sql/selftest.sql", requires = ["selftest_mcp_tasks"]);
 extension_sql_file!("../sql/grants_and_facade.sql", requires = ["selftest"], finalize);
 
 #[pg_schema]
@@ -410,6 +415,7 @@ pub extern "C-unwind" fn _PG_init() {
 mod config;
 mod function_exec;
 mod http_protocol;
+mod mcp;
 mod outbound;
 mod procedure_exec;
 mod rpc;

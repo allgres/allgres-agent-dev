@@ -24,6 +24,13 @@ provider can host many model names, but every Model field (agent editor,
 bulk-apply, model prices) offers real fetched names through a `<datalist>`
 once a provider has been probed at least once.
 
+A call to a model is given up after 45 seconds. **Give up after** in the
+provider's form (`timeout_seconds`, 5 seconds to 1 hour) changes that, for
+example for a slow local model. It holds for agents, rooms, the model steps of
+procedures and trials of models; connection tests and `fn_llm_complete` always
+have 45 seconds. Until it answers, a call holds one of the places set by
+[`ALLGRES_MODEL_CALLS`](configuration.md).
+
 **Test connection** (`providers.probe_start`/`providers.probe_status`,
 `fn_provider_probe_start`/`fn_claim_provider_probe`/
 `fn_complete_provider_probe`) queues a plain `GET {base_url}/models`

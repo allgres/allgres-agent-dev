@@ -1,7 +1,7 @@
 //! Environment/config helpers and the RPC unix-socket path, shared by
 //! both background workers.
 
-use crate::{DEFAULT_DB, DEFAULT_HTTP_ADDR};
+use crate::{DEFAULT_CALLS, DEFAULT_DB, DEFAULT_HTTP_ADDR, MAX_CALLS};
 use pgrx::prelude::*;
 use std::ffi::CStr;
 use std::fs;
@@ -23,6 +23,22 @@ pub(crate) fn configured_database() -> String {
 
 pub(crate) fn configured_http_addr() -> String {
     env_opt("ALLGRES_HTTP_ADDR").unwrap_or_else(|| DEFAULT_HTTP_ADDR.to_string())
+}
+
+/// A number of calls at once: 1 to `MAX_CALLS`, and the default for anything else.
+pub(crate) fn calls_at_once(value: Option<&str>) -> Result<usize, usize> {
+    match value.map(|v| v.trim().parse::<usize>()) {
+        None => Ok(DEFAULT_CALLS),
+        Some(Ok(n)) if (1..=MAX_CALLS).contains(&n) => Ok(n),
+        Some(_) => Err(DEFAULT_CALLS),
+    }
+}
+
+pub(crate) fn configured_calls(key: &str) -> usize {
+    calls_at_once(env_opt(key).as_deref()).unwrap_or_else(|n| {
+        pgrx::warning!("Allgres: {} must be a number from 1 to {}; using {}", key, MAX_CALLS, n);
+        n
+    })
 }
 
 /// `DataDir` is set by the postmaster before any background worker is forked,

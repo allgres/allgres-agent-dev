@@ -458,7 +458,8 @@ DECLARE r record; http jsonb; v_key text; v_out jsonb := '[]'::jsonb; v_going in
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM step_trials WHERE status = 'running') THEN RETURN jsonb_build_object('count', 0, 'calls', v_out); END IF;
   PERFORM set_config('statement_timeout', '2000', true);
-  FOR r IN SELECT a.answer_id FROM step_trial_answers a WHERE a.status = 'in_flight' AND a.updated_at < now() - interval '90 seconds' FOR UPDATE SKIP LOCKED LOOP
+  FOR r IN SELECT a.answer_id FROM step_trial_answers a JOIN step_trial_models m USING (trial_id, position) LEFT JOIN llm_providers p ON p.name = m.provider
+    WHERE a.status = 'in_flight' AND a.updated_at < now() - make_interval(secs => 90 + GREATEST(0, COALESCE(p.timeout_seconds, 45) - 45)) FOR UPDATE OF a SKIP LOCKED LOOP
     -- The worker stopped, or the answer was lost. It may have cost money.
     UPDATE step_trial_answers a SET cost_usd = a.cost_usd + m.est_cost FROM step_trial_models m
     WHERE a.answer_id = r.answer_id AND m.trial_id = a.trial_id AND m.position = a.position;
@@ -472,7 +473,7 @@ BEGIN
 
   SELECT count(*) INTO v_going FROM step_trial_answers WHERE status = 'in_flight';
   FOR r IN
-    SELECT a.answer_id, a.trial_id, t.max_cost_usd, t.agent_id, t.procedure_id, m.position, m.est_cost, m.llm_config, c.input, s, p.kind
+    SELECT a.answer_id, a.trial_id, t.max_cost_usd, t.agent_id, t.procedure_id, m.position, m.est_cost, m.llm_config, c.input, s, p.kind, p.timeout_seconds
     FROM step_trial_answers a JOIN step_trials t USING (trial_id) JOIN step_trial_models m USING (trial_id, position)
     JOIN step_cases c USING (case_id) JOIN procedure_steps s ON s.procedure_id = t.procedure_id AND s.step = t.step
     LEFT JOIN llm_providers p ON p.name = m.provider
@@ -506,7 +507,7 @@ BEGIN
     -- The credential is only in this return value, never in a table.
     v_out := v_out || jsonb_build_array(jsonb_build_object('call_id', r.answer_id, 'kind', 'llm', 'method', 'POST', 'url', http->>'url',
       'headers', (http->'headers') || jsonb_build_object(http->>'auth_kind', CASE WHEN http->>'auth_kind' = 'x-api-key' THEN v_key ELSE 'Bearer ' || v_key END),
-      'body', http->'body', 'allow_private', COALESCE((http->>'allow_private')::boolean, false)));
+      'body', http->'body', 'allow_private', COALESCE((http->>'allow_private')::boolean, false), 'timeout_seconds', r.timeout_seconds));
     v_going := v_going + 1;
   END LOOP;
   RETURN jsonb_build_object('count', jsonb_array_length(v_out), 'calls', v_out);

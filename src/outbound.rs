@@ -2,12 +2,11 @@
 //! see this file's own comments (and `crate::runtime_worker`'s module
 //! doc) for why.
 
-use crate::truncate_utf8;
 use crate::{HTTP_TIMEOUT, MAX_RESPONSE_BYTES};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -33,6 +32,14 @@ pub(crate) enum OutboundQueue {
     StepTrial,
 }
 
+/// Calls to models and calls to everything else have threads of their own, so
+/// that slow tools never keep a model waiting, nor the other way round.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Line {
+    Models,
+    Tools,
+}
+
 pub(crate) struct OutboundJob {
     pub(crate) call_id: String,
     pub(crate) queue: OutboundQueue,
@@ -42,6 +49,8 @@ pub(crate) struct OutboundJob {
 pub(crate) struct OutboundResult {
     pub(crate) call_id: String,
     pub(crate) queue: OutboundQueue,
+    /// Whose thread is free again.
+    pub(crate) line: Line,
     pub(crate) status: i32,
     pub(crate) body: String,
 }
@@ -248,7 +257,7 @@ impl ureq::unversioned::transport::Transport for CancellableTransport {
             self.check_cancelled()?;
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                return self.inner.transmit_output(amount, timeout);
+                return Err(ureq::Error::Timeout(timeout.reason));
             }
             match self
                 .inner
@@ -280,14 +289,18 @@ impl ureq::unversioned::transport::Transport for CancellableTransport {
             self.check_cancelled()?;
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                return self.inner.await_input(timeout);
+                return Err(ureq::Error::Timeout(timeout.reason));
             }
             match self
                 .inner
                 .await_input(Self::sliced(remaining, timeout.reason))
             {
                 Ok(true) => return Ok(true),
-                Ok(false) => continue,
+                // Nothing more will come: the other side closed the connection.
+                Ok(false) => {
+                    self.check_cancelled()?;
+                    return Ok(false);
+                }
                 // A sliced sub-timeout expiring is not the real deadline -- only
                 // the outer `deadline` (derived from the caller's own original
                 // `timeout.after`) means the actual wait ran out. Without this,
@@ -313,20 +326,7 @@ impl ureq::unversioned::transport::Transport for CancellableTransport {
 /// Never turn a failed/truncated body into a successful empty response.
 /// status 0 means dispatch happened but the result is unknown; -1 is reserved
 /// for failures before the application/tool request was dispatched.
-/// The JSON-RPC message in an MCP reply: plain JSON, or the last `data:` line
-/// of a text/event-stream that parses as an object with a result or error.
-fn mcp_message(text: &str) -> Option<Value> {
-    if let Ok(v) = serde_json::from_str::<Value>(text) {
-        return Some(v);
-    }
-    text.lines()
-        .filter_map(|l| l.strip_prefix("data:"))
-        .filter_map(|d| serde_json::from_str::<Value>(d.trim()).ok())
-        .filter(|v| v.get("result").is_some() || v.get("error").is_some())
-        .last()
-}
-
-fn read_response(mut response: ureq::http::Response<ureq::Body>) -> (i32, String) {
+pub(crate) fn read_response(mut response: ureq::http::Response<ureq::Body>) -> (i32, String) {
     let status = response.status().as_u16() as i32;
     match response
         .body_mut()
@@ -576,8 +576,13 @@ pub(crate) fn perform_http(call_id: &str, call: &Value) -> (i32, String) {
         .and_then(Value::as_bool)
         .unwrap_or(false);
 
+    // What the provider or connection allows; anything else gets the usual.
+    let limit = call
+        .get("timeout_seconds")
+        .and_then(Value::as_u64)
+        .map_or(HTTP_TIMEOUT, Duration::from_secs);
     let config = ureq::Agent::config_builder()
-        .timeout_global(Some(HTTP_TIMEOUT))
+        .timeout_global(Some(limit))
         .http_status_as_error(false)
         // A redirect would be followed without re-running the host guard, which
         // is the standard way to turn an allowlisted URL into an SSRF.
@@ -593,115 +598,7 @@ pub(crate) fn perform_http(call_id: &str, call: &Value) -> (i32, String) {
     );
 
     let outcome = if kind == "mcp" {
-        // Streamable HTTP MCP servers may require the protocol handshake
-        // before tools/call. Keep the three requests on this one Agent so
-        // connection state is retained, propagate the negotiated session id,
-        // and return only the tool response to the SQL completion path.
-        let initialize = json!({
-            "jsonrpc": "2.0", "id": "allgres-initialize", "method": "initialize",
-            "params": {
-                "protocolVersion": "2025-06-18",
-                "capabilities": {},
-                "clientInfo": {"name": "allgres", "version": env!("CARGO_PKG_VERSION")}
-            }
-        });
-        // Streamable HTTP in the 2026-07-28 revision routes on Mcp-Method /
-        // Mcp-Name headers; older servers ignore headers they do not know.
-        let call_method = body.get("method").and_then(Value::as_str).unwrap_or("tools/call").to_string();
-        let call_name = body.pointer("/params/name").and_then(Value::as_str).map(str::to_string);
-        macro_rules! mcp_request {
-            ($session:expr) => {
-                mcp_request!($session, "initialize", None::<&str>)
-            };
-            ($session:expr, $method:expr, $name:expr) => {{
-                let mut req = agent.post(url).header("mcp-method", $method);
-                if let Some(n) = $name {
-                    req = req.header("mcp-name", n);
-                }
-                if let Some(h) = headers {
-                    for (k, v) in h {
-                        if let Some(s) = v.as_str() {
-                            req = req.header(k, s);
-                        }
-                    }
-                }
-                if let Some(s) = $session {
-                    req = req.header("mcp-session-id", s);
-                }
-                req
-            }};
-        }
-        match mcp_request!(None::<&str>).send_json(&initialize) {
-            Ok(init_response) if init_response.status().is_success() => {
-                let session = init_response
-                    .headers()
-                    .get("mcp-session-id")
-                    .and_then(|h| h.to_str().ok())
-                    .map(str::to_string);
-                let (init_status, init_body) = read_response(init_response);
-                if init_status == 0 {
-                    return (-1, init_body);
-                }
-                let init_json = mcp_message(&init_body);
-                let init_valid = init_json
-                    .as_ref()
-                    .is_some_and(|v| v.get("result").is_some() && v.get("error").is_none());
-                if !init_valid {
-                    if init_json
-                        .as_ref()
-                        .and_then(|v| v.pointer("/error/code"))
-                        .and_then(Value::as_i64)
-                        == Some(-32601)
-                    {
-                        return match mcp_request!(None::<&str>, call_method.as_str(), call_name.as_deref()).send_json(&body) {
-                            Ok(r) => read_response(r),
-                            Err(e) => (0, e.to_string()),
-                        };
-                    }
-                    return (
-                        -1,
-                        truncate_utf8(
-                            &format!("MCP initialize failed: {init_body}"),
-                            MAX_RESPONSE_BYTES,
-                        )
-                        .to_string(),
-                    );
-                }
-                let initialized = json!({"jsonrpc":"2.0","method":"notifications/initialized"});
-                match mcp_request!(session.as_deref(), "notifications/initialized", None::<&str>).send_json(&initialized) {
-                    Ok(r) if r.status().is_success() => {
-                        mcp_request!(session.as_deref(), call_method.as_str(), call_name.as_deref()).send_json(&body)
-                    }
-                    Ok(_r) => return (-1, "MCP initialized notification rejected".into()),
-                    Err(e) => return (-1, format!("MCP initialized notification failed: {e}")),
-                }
-            }
-            Ok(r) => {
-                let (status, text) = read_response(r);
-                if status == 0 {
-                    return (-1, text);
-                }
-                // The caller needs to tell "log in" from "unreachable".
-                if status == 401 || status == 403 {
-                    return (status, truncate_utf8(&text, MAX_RESPONSE_BYTES).to_string());
-                }
-                if status == 400 || status == 404 || status == 405 {
-                    return match mcp_request!(None::<&str>, call_method.as_str(), call_name.as_deref()).send_json(&body) {
-                        Ok(fallback) => read_response(fallback),
-                        Err(e) => (0, e.to_string()),
-                    };
-                }
-                return (
-                    -1,
-                    truncate_utf8(
-                        &format!("MCP initialize rejected: {text}"),
-                        MAX_RESPONSE_BYTES,
-                    )
-                    .to_string(),
-                );
-            }
-            Err(e) => return (-1, format!("MCP initialize failed: {e}")),
-        }
+        return crate::mcp::mcp_exchange(&agent, url, headers, &body, call.get("wire"), limit);
     } else if kind == "function" {
         // http_get always queued "GET" here (the column defaults to it); the
         // 'http_request' function is the first caller that ever queues anything
@@ -790,16 +687,15 @@ pub(crate) fn perform_http(call_id: &str, call: &Value) -> (i32, String) {
     }
 }
 
-pub(crate) fn spawn_http_pool(threads: usize) -> (Sender<OutboundJob>, Receiver<OutboundResult>) {
+pub(crate) fn spawn_http_pool(line: Line, threads: usize, res_tx: &Sender<OutboundResult>) -> Sender<OutboundJob> {
     let (job_tx, job_rx) = std::sync::mpsc::channel::<OutboundJob>();
-    let (res_tx, res_rx) = std::sync::mpsc::channel::<OutboundResult>();
     let shared = Arc::new(Mutex::new(job_rx));
 
     for i in 0..threads {
         let jobs = Arc::clone(&shared);
         let out = res_tx.clone();
         let _ = std::thread::Builder::new()
-            .name(format!("allgres-http-{i}"))
+            .name(format!("allgres-{}-{i}", if line == Line::Models { "model" } else { "tool" }))
             .spawn(move || loop {
                 let job = {
                     let guard = match jobs.lock() {
@@ -814,6 +710,7 @@ pub(crate) fn spawn_http_pool(threads: usize) -> (Sender<OutboundJob>, Receiver<
                     .send(OutboundResult {
                         call_id: job.call_id,
                         queue: job.queue,
+                        line,
                         status,
                         body,
                     })
@@ -824,5 +721,5 @@ pub(crate) fn spawn_http_pool(threads: usize) -> (Sender<OutboundJob>, Receiver<
             });
     }
 
-    (job_tx, res_rx)
+    job_tx
 }

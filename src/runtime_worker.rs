@@ -6,21 +6,21 @@
 //! on this same SPI thread since it needs SPI directly, with no enclosing
 //! SECURITY DEFINER frame.
 
-use crate::config::{bind_rpc_socket, configured_database, rpc_socket_path, socket_dir};
-use crate::outbound::{spawn_http_pool, OutboundJob, OutboundQueue, OUTBOUND_CANCEL_FLAGS};
+use crate::config::{bind_rpc_socket, configured_calls, configured_database, rpc_socket_path, socket_dir};
+use crate::outbound::{spawn_http_pool, Line, OutboundJob, OutboundQueue, OutboundResult, OUTBOUND_CANCEL_FLAGS};
 use crate::rpc::{handle_rpc_stream, valid_uuid};
 use crate::function_exec::{pump_function_builds, pump_function_calls, pump_work_checks};
 use crate::procedure_exec::{pump_procedure_builds, pump_procedure_calls};
 use crate::sandbox::pump_sql;
 use crate::truncate_utf8;
-use crate::{HTTP_THREADS, HTTP_TIMEOUT, MAX_RESPONSE_BYTES, PUMP_BUSY, PUMP_IDLE_MAX, PUMP_IDLE_MIN};
+use crate::{HTTP_TIMEOUT, MAX_RESPONSE_BYTES, PUMP_BUSY, PUMP_IDLE_MAX, PUMP_IDLE_MIN};
 use pgrx::bgworkers::{BackgroundWorker, SignalWakeFlags};
 use pgrx::prelude::*;
 use pgrx::JsonB;
 use serde_json::{json, Value};
 use std::fs;
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::TryRecvError;
+use std::sync::mpsc::{Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
 pub(crate) fn extension_is_installed() -> bool {
@@ -116,7 +116,60 @@ fn propagate_outbound_cancellations() {
     }
 }
 
-fn dispatch_and_claim(limit: usize) -> Value {
+/// The calls on their way, and the threads they are on.
+struct Calls {
+    models: (Sender<OutboundJob>, usize, usize),
+    tools: (Sender<OutboundJob>, usize, usize),
+}
+
+impl Calls {
+    fn line(&mut self, line: Line) -> &mut (Sender<OutboundJob>, usize, usize) {
+        match line {
+            Line::Models => &mut self.models,
+            Line::Tools => &mut self.tools,
+        }
+    }
+
+    /// Free threads. No more than that is claimed: a claimed call's time runs.
+    fn room(&mut self, line: Line) -> i32 {
+        let (_, size, busy) = self.line(line);
+        size.saturating_sub(*busy) as i32
+    }
+
+    fn done(&mut self, line: Line) {
+        let busy = &mut self.line(line).2;
+        *busy = busy.saturating_sub(1);
+    }
+
+    /// Sends what was claimed to the threads; how many went. `kind` is for
+    /// queues whose calls do not say which request they are.
+    fn start(&mut self, claimed: &Value, queue: OutboundQueue, line: Option<Line>, kind: Option<&str>) -> usize {
+        let mut n = 0;
+        for call in claimed.get("calls").and_then(Value::as_array).into_iter().flatten() {
+            let Some(id) = call.get("call_id").and_then(Value::as_str) else { continue };
+            if !valid_uuid(id) {
+                continue;
+            }
+            let mut call = call.clone();
+            if let (Some(kind), Some(obj)) = (kind, call.as_object_mut()) {
+                obj.entry("kind").or_insert_with(|| json!(kind));
+            }
+            let line = line.unwrap_or(match call.get("kind").and_then(Value::as_str) {
+                Some("mcp" | "function") => Line::Tools,
+                _ => Line::Models,
+            });
+            let (jobs, _, busy) = self.line(line);
+            if jobs.send(OutboundJob { call_id: id.to_string(), queue, call }).is_err() {
+                break;
+            }
+            *busy += 1;
+            n += 1;
+        }
+        n
+    }
+}
+
+fn dispatch_and_claim(models: i32, tools: i32) -> Value {
     BackgroundWorker::transaction(|| {
         if !drop_privileges() {
             return json!({ "count": 0, "calls": [] });
@@ -135,8 +188,8 @@ fn dispatch_and_claim(limit: usize) -> Value {
             pgrx::warning!("Allgres: fn_dispatch_tasks failed: {}", e);
         }
         Spi::get_one_with_args::<JsonB>(
-            "SELECT allgres_public.fn_claim_outbound($1)",
-            &[(limit as i32).into()],
+            "SELECT allgres_public.fn_claim_outbound($1, NULL, $2)",
+            &[models.into(), tools.into()],
         )
         .ok()
         .flatten()
@@ -481,9 +534,12 @@ pub extern "C-unwind" fn allgres_runtime_main(_arg: pg_sys::Datum) {
         return;
     }
 
-    let (jobs, results) = spawn_http_pool(HTTP_THREADS);
-    let capacity = HTTP_THREADS * 2;
-    let mut in_flight: usize = 0;
+    let (finished, results) = std::sync::mpsc::channel::<OutboundResult>();
+    let (models, tools) = (configured_calls("ALLGRES_MODEL_CALLS"), configured_calls("ALLGRES_TOOL_CALLS"));
+    let mut calls = Calls {
+        models: (spawn_http_pool(Line::Models, models, &finished), models, 0),
+        tools: (spawn_http_pool(Line::Tools, tools, &finished), tools, 0),
+    };
     let mut ready = false;
     let mut next_pump = Instant::now();
     let mut idle_delay = PUMP_IDLE_MIN;
@@ -511,7 +567,10 @@ pub extern "C-unwind" fn allgres_runtime_main(_arg: pg_sys::Datum) {
         loop {
             match results.try_recv() {
                 Ok(r) => {
-                    in_flight = in_flight.saturating_sub(1);
+                    calls.done(r.line);
+                    // A thread is free, and an answer may have given work.
+                    idle_delay = PUMP_IDLE_MIN;
+                    next_pump = next_pump.min(Instant::now() + PUMP_BUSY);
                     match r.queue {
                         OutboundQueue::Outbound => submit_http_result(&r.call_id, r.status, &r.body),
                         OutboundQueue::Oauth => submit_oauth_result(&r.call_id, r.status, &r.body),
@@ -539,7 +598,8 @@ pub extern "C-unwind" fn allgres_runtime_main(_arg: pg_sys::Datum) {
             next_cancel_check = Instant::now() + CANCEL_CHECK;
         }
 
-        // 3. Pump, on its own schedule and only with spare HTTP capacity.
+        // 3. Pump, on its own schedule. Overdue calls and schedules are seen to
+        // even when every thread is busy.
         if Instant::now() < next_pump {
             continue;
         }
@@ -547,49 +607,18 @@ pub extern "C-unwind" fn allgres_runtime_main(_arg: pg_sys::Datum) {
         ready = extension_is_installed();
         let mut queued = 0usize;
 
-        if ready && in_flight < capacity {
-            let claimed = dispatch_and_claim(capacity - in_flight);
-            if let Some(calls) = claimed.get("calls").and_then(Value::as_array) {
-                for call in calls {
-                    let Some(id) = call.get("call_id").and_then(Value::as_str) else { continue };
-                    if !valid_uuid(id) {
-                        continue;
-                    }
-                    let job = OutboundJob { call_id: id.to_string(), queue: OutboundQueue::Outbound, call: call.clone() };
-                    if jobs.send(job).is_err() {
-                        break;
-                    }
-                    in_flight += 1;
-                    queued += 1;
-                }
-            }
+        if ready {
+            let claimed = dispatch_and_claim(calls.room(Line::Models), calls.room(Line::Tools));
+            queued += calls.start(&claimed, OutboundQueue::Outbound, None, None);
         }
 
         // 3b. OAuth token exchanges, on the same pool: an operator-initiated
         // dashboard action rather than an agent turn, so it is claimed
         // separately from dispatch_and_claim (fn_claim_oauth, not
-        // fn_claim_outbound) but shares the same HTTP threads and the same
-        // capacity budget.
-        if ready && in_flight < capacity {
-            let claimed = claim_oauth_jobs((capacity - in_flight) as i32);
-            if let Some(calls) = claimed.get("calls").and_then(Value::as_array) {
-                for call in calls {
-                    let Some(id) = call.get("call_id").and_then(Value::as_str) else { continue };
-                    if !valid_uuid(id) {
-                        continue;
-                    }
-                    let mut call = call.clone();
-                    if let Some(obj) = call.as_object_mut() {
-                        obj.insert("kind".to_string(), json!("oauth"));
-                    }
-                    let job = OutboundJob { call_id: id.to_string(), queue: OutboundQueue::Oauth, call };
-                    if jobs.send(job).is_err() {
-                        break;
-                    }
-                    in_flight += 1;
-                    queued += 1;
-                }
-            }
+        // fn_claim_outbound) but shares the threads for tools.
+        if ready && calls.room(Line::Tools) > 0 {
+            let claimed = claim_oauth_jobs(calls.room(Line::Tools));
+            queued += calls.start(&claimed, OutboundQueue::Oauth, Some(Line::Tools), Some("oauth"));
         }
 
         // 3c. Agent-identity embedding regeneration -- an admin editing an
@@ -599,26 +628,9 @@ pub extern "C-unwind" fn allgres_runtime_main(_arg: pg_sys::Datum) {
         // budget as everything else here. Optional feature: if no
         // purpose='embedding' provider is configured, this claims nothing
         // every tick, which costs one cheap empty SELECT.
-        if ready && in_flight < capacity {
-            let claimed = claim_agent_embedding_jobs((capacity - in_flight) as i32);
-            if let Some(calls) = claimed.get("calls").and_then(Value::as_array) {
-                for call in calls {
-                    let Some(id) = call.get("call_id").and_then(Value::as_str) else { continue };
-                    if !valid_uuid(id) {
-                        continue;
-                    }
-                    let mut call = call.clone();
-                    if let Some(obj) = call.as_object_mut() {
-                        obj.insert("kind".to_string(), json!("embedding"));
-                    }
-                    let job = OutboundJob { call_id: id.to_string(), queue: OutboundQueue::AgentEmbedding, call };
-                    if jobs.send(job).is_err() {
-                        break;
-                    }
-                    in_flight += 1;
-                    queued += 1;
-                }
-            }
+        if ready && calls.room(Line::Models) > 0 {
+            let claimed = claim_agent_embedding_jobs(calls.room(Line::Models));
+            queued += calls.start(&claimed, OutboundQueue::AgentEmbedding, Some(Line::Models), Some("embedding"));
         }
 
         // 3d. Provider connectivity/model-listing probes ("Test connection"
@@ -629,109 +641,36 @@ pub extern "C-unwind" fn allgres_runtime_main(_arg: pg_sys::Datum) {
         // this is a plain GET with no body -- the default POST-JSON branch
         // perform_http takes for "llm"/anything-not-"function"/"oauth" would
         // send this GET request a body it neither needs nor should have.
-        if ready && in_flight < capacity {
-            let claimed = claim_provider_probe_jobs((capacity - in_flight) as i32);
-            if let Some(calls) = claimed.get("calls").and_then(Value::as_array) {
-                for call in calls {
-                    let Some(id) = call.get("call_id").and_then(Value::as_str) else { continue };
-                    if !valid_uuid(id) {
-                        continue;
-                    }
-                    let mut call = call.clone();
-                    if let Some(obj) = call.as_object_mut() {
-                        obj.insert("kind".to_string(), json!("function"));
-                    }
-                    let job = OutboundJob { call_id: id.to_string(), queue: OutboundQueue::ProviderProbe, call };
-                    if jobs.send(job).is_err() {
-                        break;
-                    }
-                    in_flight += 1;
-                    queued += 1;
-                }
-            }
+        if ready && calls.room(Line::Models) > 0 {
+            let claimed = claim_provider_probe_jobs(calls.room(Line::Models));
+            queued += calls.start(&claimed, OutboundQueue::ProviderProbe, Some(Line::Models), Some("function"));
         }
 
         // 3e. MCP discovery/health probes (mcp_probes): a tools/list over the
         // same "mcp" handshake an mcp_call Function uses, no task_id.
-        if ready && in_flight < capacity {
-            let claimed = claim_mcp_probe_jobs((capacity - in_flight) as i32);
-            if let Some(calls) = claimed.get("calls").and_then(Value::as_array) {
-                for call in calls {
-                    let Some(id) = call.get("call_id").and_then(Value::as_str) else { continue };
-                    if !valid_uuid(id) {
-                        continue;
-                    }
-                    let mut call = call.clone();
-                    if let Some(obj) = call.as_object_mut() {
-                        obj.entry("kind".to_string()).or_insert_with(|| json!("mcp"));
-                    }
-                    let job = OutboundJob { call_id: id.to_string(), queue: OutboundQueue::McpProbe, call };
-                    if jobs.send(job).is_err() {
-                        break;
-                    }
-                    in_flight += 1;
-                    queued += 1;
-                }
-            }
+        if ready && calls.room(Line::Tools) > 0 {
+            let claimed = claim_mcp_probe_jobs(calls.room(Line::Tools));
+            queued += calls.start(&claimed, OutboundQueue::McpProbe, Some(Line::Tools), Some("mcp"));
         }
 
         // 3f. MCP sign-in requests; each claimed call carries its own kind.
-        if ready && in_flight < capacity {
-            let claimed = claim_mcp_oauth_jobs((capacity - in_flight) as i32);
-            if let Some(calls) = claimed.get("calls").and_then(Value::as_array) {
-                for call in calls {
-                    let Some(id) = call.get("call_id").and_then(Value::as_str) else { continue };
-                    if !valid_uuid(id) {
-                        continue;
-                    }
-                    let job = OutboundJob { call_id: id.to_string(), queue: OutboundQueue::McpOauth, call: call.clone() };
-                    if jobs.send(job).is_err() {
-                        break;
-                    }
-                    in_flight += 1;
-                    queued += 1;
-                }
-            }
+        if ready && calls.room(Line::Tools) > 0 {
+            let claimed = claim_mcp_oauth_jobs(calls.room(Line::Tools));
+            queued += calls.start(&claimed, OutboundQueue::McpOauth, Some(Line::Tools), None);
         }
 
         // 3g. Questions to the decision model (decision_asks). The claimed
         // call is a plain JSON POST with its own headers.
-        if ready && in_flight < capacity {
-            let claimed = claim_decision_ask_jobs((capacity - in_flight) as i32);
-            if let Some(calls) = claimed.get("calls").and_then(Value::as_array) {
-                for call in calls {
-                    let Some(id) = call.get("call_id").and_then(Value::as_str) else { continue };
-                    if !valid_uuid(id) {
-                        continue;
-                    }
-                    let job = OutboundJob { call_id: id.to_string(), queue: OutboundQueue::DecisionAsk, call: call.clone() };
-                    if jobs.send(job).is_err() {
-                        break;
-                    }
-                    in_flight += 1;
-                    queued += 1;
-                }
-            }
+        if ready && calls.room(Line::Models) > 0 {
+            let claimed = claim_decision_ask_jobs(calls.room(Line::Models));
+            queued += calls.start(&claimed, OutboundQueue::DecisionAsk, Some(Line::Models), None);
         }
 
         // 3h. Trials of models for a step. Last, and only when at least half of
         // the pool is free: a trial must not hold up real work.
-        if ready && in_flight < HTTP_THREADS / 2 {
+        if ready && calls.models.2 < calls.models.1.div_ceil(2) {
             let claimed = claim_step_trial_jobs();
-            if let Some(calls) = claimed.get("calls").and_then(Value::as_array) {
-                for call in calls {
-                    let Some(id) = call.get("call_id").and_then(Value::as_str) else { continue };
-                    if !valid_uuid(id) {
-                        continue;
-                    }
-                    let job = OutboundJob { call_id: id.to_string(), queue: OutboundQueue::StepTrial, call: call.clone() };
-                    if jobs.send(job).is_err() {
-                        break;
-                    }
-                    in_flight += 1;
-                    queued += 1;
-                }
-            }
+            queued += calls.start(&claimed, OutboundQueue::StepTrial, Some(Line::Models), None);
         }
 
         // 4. Sandboxed SQL.  This has to run right here on the SPI thread (see
@@ -762,6 +701,6 @@ pub extern "C-unwind" fn allgres_runtime_main(_arg: pg_sys::Datum) {
 
     // Dropping the sender releases the pool threads; the process is exiting, so
     // there is nothing to gain from joining a thread parked in a socket read.
-    drop(jobs);
+    drop(calls);
     let _ = fs::remove_file(rpc_socket_path());
 }

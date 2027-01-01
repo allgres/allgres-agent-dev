@@ -138,7 +138,7 @@ BEGIN
   INSERT INTO outbound_calls (task_id, kind, function, url, method, request_headers, request_body, status, allow_private,
     connection_id, auth_kind, idempotency_key, procedure_function_id, procedure_id, procedure_step, procedure_wait_id)
   VALUES (c.task_id, CASE WHEN v_mcp THEN 'mcp' ELSE 'function' END, f.handler, v_url, CASE WHEN v_mcp THEN 'POST' ELSE 'GET' END, v_headers,
-    CASE WHEN v_mcp THEN mcp_call_body(f.args_template->>'tool', w.input) ELSE '{}' END, 'queued', COALESCE(conn.allow_private_network, false),
+    CASE WHEN v_mcp THEN mcp_call_body(f.args_template->>'tool', w.input, mcp_tool_takes_tasks(f.function_id)) ELSE '{}' END, 'queued', COALESCE(conn.allow_private_network, false),
     conn.connection_id, CASE WHEN v_mcp THEN conn_header_kind(conn.auth_kind) END, CASE WHEN w.writes THEN w.wait_id::text END,
     f.function_id, c.procedure_id, w.step, p_wait);
 END;
