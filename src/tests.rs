@@ -16,6 +16,17 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 #[test]
+fn calls_at_once_is_a_number_in_range_or_the_default() {
+    use crate::config::calls_at_once;
+    assert_eq!(calls_at_once(None), Ok(4));
+    assert_eq!(calls_at_once(Some(" 12 ")), Ok(12));
+    assert_eq!(calls_at_once(Some("64")), Ok(64));
+    for bad in ["0", "65", "-1", "many", "4.5"] {
+        assert_eq!(calls_at_once(Some(bad)), Err(4), "{bad}");
+    }
+}
+
+#[test]
 fn mcp_server_that_hangs_up_on_an_unknown_question_is_still_greeted() {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("test listener");

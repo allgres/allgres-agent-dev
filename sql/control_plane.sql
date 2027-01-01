@@ -6754,7 +6754,9 @@ BEGIN
 END;
 $fn$;
 
-CREATE OR REPLACE FUNCTION allgres_public.fn_claim_outbound(p_limit int DEFAULT 4, p_fallback_key text DEFAULT NULL)
+-- p_limit: how many calls to models; p_tools: how many to anything else (as many
+-- when not given). The worker has threads for each.
+CREATE OR REPLACE FUNCTION allgres_public.fn_claim_outbound(p_limit int DEFAULT 4, p_fallback_key text DEFAULT NULL, p_tools int DEFAULT NULL)
 RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -6766,11 +6768,15 @@ DECLARE
   v_n int := 0;
   v_headers jsonb;
   v_key text;
+  v_models int := LEAST(COALESCE(p_limit, 4), 64);
+  v_tools int := LEAST(COALESCE(p_tools, p_limit, 4), 64);
 BEGIN
   PERFORM set_config('statement_timeout', '2000', true);
-  -- Questions about jobs a server is still working on go first, but leave
-  -- half of the room to new calls.
-  v_out := allgres_private.claim_mcp_jobs(LEAST(COALESCE(p_limit, 4), 16) / 2);
+  -- Questions about jobs a server is still working on go first, but leave half
+  -- of the room to new calls. The odd one goes to whoever waits longer.
+  v_out := allgres_private.claim_mcp_jobs(v_tools / 2 + CASE WHEN v_tools % 2 = 1
+    AND (SELECT min(ask_at) FROM allgres_private.mcp_jobs WHERE ask_at <= now())
+      < COALESCE((SELECT min(created_at) FROM allgres_private.outbound_calls WHERE status = 'queued' AND kind IN ('mcp', 'function')), 'infinity') THEN 1 ELSE 0 END);
   v_n := jsonb_array_length(v_out);
   -- The task-status join is defense in depth against fn_cancel_session (or a
   -- watchdog terminal transition) racing a row from 'queued' to claimable
@@ -6779,12 +6785,13 @@ BEGIN
   -- not -- fn_complete_outbound already discards its result in that case,
   -- but by then the request has left the process.
   FOR r IN
+    SELECT c.* FROM (VALUES (false, v_models), (true, v_tools - v_n)) line(tools, room) CROSS JOIN LATERAL (
     SELECT o.call_id, o.task_id, o.kind, o.function, o.url, o.method, o.request_headers, o.request_body,
            o.allow_private, o.provider_id, o.connection_id, o.auth_kind, p.name AS provider_name
     FROM allgres_private.outbound_calls o
     JOIN allgres_private.tasks t ON t.task_id = o.task_id
     LEFT JOIN allgres_private.llm_providers p ON p.provider_id = o.provider_id
-    WHERE o.status = 'queued' AND t.status = 'running'
+    WHERE o.status = 'queued' AND t.status = 'running' AND line.tools = (o.kind IN ('mcp', 'function'))
       -- Do not send an expired OAuth token. fn_claim_oauth runs on the same
       -- worker loop and queues/claims its refresh; this LLM row remains
       -- durable and becomes claimable as soon as the rotated token lands.
@@ -6795,7 +6802,7 @@ BEGIN
       ))
     ORDER BY o.created_at
     FOR UPDATE OF o SKIP LOCKED
-    LIMIT GREATEST(1, LEAST(COALESCE(p_limit, 4), 16) - v_n)
+    LIMIT GREATEST(0, line.room)) c
   LOOP
     IF NOT allgres_private.guard_queued_call('outbound_calls', r.call_id) THEN CONTINUE; END IF;
     UPDATE allgres_private.outbound_calls

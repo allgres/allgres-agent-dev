@@ -143,7 +143,7 @@ BEGIN
     SELECT j.*, o.task_id, o.url, o.allow_private, o.connection_id, o.auth_kind
     FROM mcp_jobs j JOIN outbound_calls o USING (call_id) LEFT JOIN api_connections a USING (connection_id)
     WHERE j.ask_at <= now() AND a.is_enabled IS NOT FALSE
-    ORDER BY j.ask_at FOR UPDATE OF j SKIP LOCKED LIMIT GREATEST(1, p_limit)
+    ORDER BY j.ask_at FOR UPDATE OF j SKIP LOCKED LIMIT GREATEST(0, p_limit)
   LOOP
     UPDATE mcp_jobs SET ask_at = now() + interval '90 seconds' WHERE call_id = r.call_id;
     v_headers := '{"accept":"application/json, text/event-stream","content-type":"application/json"}';

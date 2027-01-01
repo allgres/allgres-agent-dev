@@ -51,9 +51,11 @@ pub(crate) const I18N_PACKS: &[(&str, &str)] = &[
     ("ko", include_str!("../web/i18n/ko.json")),
 ];
 
-/// Outbound HTTP threads, and therefore the maximum number of calls claimed
-/// per pump.  The SQL watchdog timeout must stay above `HTTP_TIMEOUT`.
-pub(crate) const HTTP_THREADS: usize = 4;
+/// How many calls to models, and how many to everything else, are on their way
+/// at once unless ALLGRES_MODEL_CALLS / ALLGRES_TOOL_CALLS say otherwise.
+pub(crate) const DEFAULT_CALLS: usize = 4;
+pub(crate) const MAX_CALLS: usize = 64;
+/// The SQL watchdog timeout must stay above this.
 pub(crate) const HTTP_TIMEOUT: Duration = Duration::from_secs(45);
 pub(crate) const MAX_RESPONSE_BYTES: usize = 200_000;
 

@@ -111,6 +111,20 @@ BEGIN
   PERFORM fn_complete_outbound(o, 200, '{"id":"allgres-cancel","result":{}}');
   ok := ok AND (SELECT ask_at IS NULL FROM mcp_jobs WHERE call_id = o) AND (SELECT status FROM tasks WHERE task_id = t) = 'cancelled';
   v := v || jsonb_build_object('name', 'stopping_a_task_tells_the_server_to_stop', 'ok', COALESCE(ok, false));
+
+  -- One place left: whoever waits longer gets it, a question or a new call.
+  UPDATE mcp_jobs SET ask = 'get', ask_at = now() - interval '20 years' WHERE call_id = o;
+  UPDATE outbound_calls SET status = 'in_flight' WHERE call_id = o;
+  t := (fn_create_session(a, 'selftest zz27')->>'task_id')::uuid;
+  UPDATE tasks SET status = 'running' WHERE task_id IN (t, (SELECT task_id FROM outbound_calls WHERE call_id = o));
+  INSERT INTO outbound_calls (task_id, kind, function, url, method, request_body, status, connection_id, procedure_function_id, created_at)
+  VALUES (t, 'mcp', 'mcp_call', 'http://192.0.2.11/mcp', 'POST', mcp_call_body('look', '{}'), 'queued', conn, f_read, now() - interval '30 years');
+  PERFORM fn_claim_outbound(0, NULL, 1);
+  ok := (SELECT ask_at < now() FROM mcp_jobs WHERE call_id = o);
+  UPDATE outbound_calls SET status = 'queued', created_at = now() - interval '10 years' WHERE task_id = t;
+  r := fn_claim_outbound(0, NULL, 1);
+  ok := ok AND r->>'count' = '1' AND r->'calls'->0->>'call_id' = o::text AND fn_claim_outbound(0, NULL, 0)->>'count' = '0';
+  v := v || jsonb_build_object('name', 'the_last_place_goes_to_whoever_waits_longer', 'ok', COALESCE(ok, false));
   RETURN v;
 EXCEPTION WHEN OTHERS THEN
   GET STACKED DIAGNOSTICS v_err = PG_EXCEPTION_CONTEXT;

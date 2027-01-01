@@ -6,7 +6,7 @@ use crate::{HTTP_TIMEOUT, MAX_RESPONSE_BYTES};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -32,6 +32,14 @@ pub(crate) enum OutboundQueue {
     StepTrial,
 }
 
+/// Calls to models and calls to everything else have threads of their own, so
+/// that slow tools never keep a model waiting, nor the other way round.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Line {
+    Models,
+    Tools,
+}
+
 pub(crate) struct OutboundJob {
     pub(crate) call_id: String,
     pub(crate) queue: OutboundQueue,
@@ -41,6 +49,8 @@ pub(crate) struct OutboundJob {
 pub(crate) struct OutboundResult {
     pub(crate) call_id: String,
     pub(crate) queue: OutboundQueue,
+    /// Whose thread is free again.
+    pub(crate) line: Line,
     pub(crate) status: i32,
     pub(crate) body: String,
 }
@@ -672,16 +682,15 @@ pub(crate) fn perform_http(call_id: &str, call: &Value) -> (i32, String) {
     }
 }
 
-pub(crate) fn spawn_http_pool(threads: usize) -> (Sender<OutboundJob>, Receiver<OutboundResult>) {
+pub(crate) fn spawn_http_pool(line: Line, threads: usize, res_tx: &Sender<OutboundResult>) -> Sender<OutboundJob> {
     let (job_tx, job_rx) = std::sync::mpsc::channel::<OutboundJob>();
-    let (res_tx, res_rx) = std::sync::mpsc::channel::<OutboundResult>();
     let shared = Arc::new(Mutex::new(job_rx));
 
     for i in 0..threads {
         let jobs = Arc::clone(&shared);
         let out = res_tx.clone();
         let _ = std::thread::Builder::new()
-            .name(format!("allgres-http-{i}"))
+            .name(format!("allgres-{}-{i}", if line == Line::Models { "model" } else { "tool" }))
             .spawn(move || loop {
                 let job = {
                     let guard = match jobs.lock() {
@@ -696,6 +705,7 @@ pub(crate) fn spawn_http_pool(threads: usize) -> (Sender<OutboundJob>, Receiver<
                     .send(OutboundResult {
                         call_id: job.call_id,
                         queue: job.queue,
+                        line,
                         status,
                         body,
                     })
@@ -706,5 +716,5 @@ pub(crate) fn spawn_http_pool(threads: usize) -> (Sender<OutboundJob>, Receiver<
             });
     }
 
-    (job_tx, res_rx)
+    job_tx
 }
