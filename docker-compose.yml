@@ -26,8 +26,6 @@ services:
       # when many clients really share one address, such as a browser test run.
       ALLGRES_RATE_LIMIT_PER_MINUTE: ${ALLGRES_RATE_LIMIT_PER_MINUTE:-}
       # Calls to models, and to tools, on their way at once (default 4 each).
-      ALLGRES_MODEL_CALLS: ${ALLGRES_MODEL_CALLS:-}
-      ALLGRES_TOOL_CALLS: ${ALLGRES_TOOL_CALLS:-}
       ALLGRES_BOOTSTRAP_ADMIN_USER: ${ALLGRES_BOOTSTRAP_ADMIN_USER:-}
       ALLGRES_BOOTSTRAP_ADMIN_PASSWORD: ${ALLGRES_BOOTSTRAP_ADMIN_PASSWORD:-}
     ports:

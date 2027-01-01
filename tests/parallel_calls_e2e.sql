@@ -1,11 +1,11 @@
 \set ON_ERROR_STOP on
--- How many calls are on their way at once (docs/configuration.md), through the real
--- worker. Run with -v models=N -v tools=N against a server set to
--- those numbers (and -v http=host:port when its dashboard is elsewhere).
+-- How many calls are on their way at once (docs/chat-and-models.md), through the real
+-- worker, which takes the numbers over while it runs. Run with -v models=N -v tools=N
+-- for other numbers (and -v http=host:port when its dashboard is elsewhere).
 --   * tools fill their places and no more, and a model still answers at once;
 --   * the same with models and a tool.
-\if :{?models} \else \set models 4 \endif
-\if :{?tools} \else \set tools 4 \endif
+\if :{?models} \else \set models 6 \endif
+\if :{?tools} \else \set tools 3 \endif
 \if :{?http} \else \set http 127.0.0.1:8088 \endif
 SELECT set_config('par.models', :'models', false) AS models, set_config('par.tools', :'tools', false) AS tools, set_config('par.http', :'http', false) AS http;
 
@@ -71,6 +71,7 @@ CREATE FUNCTION pg_temp.done(p_what text) RETURNS boolean LANGUAGE sql AS $w$
 $w$;
 CALL pg_temp.until('the procedure to be built', $$SELECT build_status = 'built' FROM allgres_private.procedures WHERE name = 'par_e2e'$$);
 
+SELECT allgres_public.fn_set_calls_at_once(:models, :tools);
 -- Two more tools than there are places, each 6 seconds long.
 SELECT count(pg_temp.tool('slow tools', jsonb_build_object('mock', 'slow', 'id', 'par' || i))) FROM generate_series(1, :tools + 2) i;
 CALL pg_temp.until('every place for a tool taken and two waiting', $$SELECT pg_temp.calls('slow tools', 'in_flight') = current_setting('par.tools')::int AND pg_temp.calls('slow tools', 'queued') = 2$$);
@@ -91,4 +92,21 @@ DO $c$ BEGIN
   IF pg_temp.calls('slow models', 'queued') <> 2 THEN RAISE EXCEPTION 'the tool waited for the models'; END IF;
 END $c$;
 CALL pg_temp.until('the slow models', $$SELECT pg_temp.done('slow models')$$, 45);
+
+-- A smaller number: what is on its way is finished, and only then does the next go.
+SELECT allgres_public.fn_set_calls_at_once(4, 3);
+SELECT count(pg_temp.tool('lowered', jsonb_build_object('mock', 'slow', 'id', 'low' || i))) FROM generate_series(1, 3) i;
+CALL pg_temp.until('three tools on their way', $$SELECT pg_temp.calls('lowered', 'in_flight') = 3$$);
+SELECT allgres_public.fn_set_calls_at_once(4, 1);
+SELECT count(pg_temp.tool('after', jsonb_build_object('mock', 'slow', 'id', 'aft' || i))) FROM generate_series(1, 2) i;
+CALL pg_temp.until('the three to be finished', $$SELECT pg_temp.done('lowered')$$);
+CALL pg_temp.until('one of the next to go', $$SELECT pg_temp.calls('after', 'in_flight') = 1$$);
+CALL pg_temp.until('the next', $$SELECT pg_temp.done('after')$$);
+DO $c$ BEGIN
+  IF (SELECT max(o.updated_at) - min(o.updated_at) FROM allgres_private.outbound_calls o JOIN par_run USING (task_id) WHERE what = 'after') < interval '5 seconds' THEN
+    RAISE EXCEPTION 'two tools at once with one place';
+  END IF;
+  IF (SELECT bool_or(o.response_status <> 200) FROM allgres_private.outbound_calls o JOIN par_run USING (task_id)) THEN RAISE EXCEPTION 'a call was cut off'; END IF;
+END $c$;
+SELECT allgres_public.fn_set_calls_at_once(4, 4);
 SELECT 'parallel calls e2e ok' AS result;

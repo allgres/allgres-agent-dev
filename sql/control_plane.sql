@@ -2099,6 +2099,15 @@ CREATE TABLE IF NOT EXISTS allgres_private.api_connections (
   updated_at            timestamptz NOT NULL DEFAULT now()
 );
 
+-- How many calls to models, and how many to everything else, are on their way
+-- at once. One row at most; without it, the defaults.
+CREATE TABLE IF NOT EXISTS allgres_private.calls_at_once (
+  only_row boolean PRIMARY KEY DEFAULT true CHECK (only_row),
+  models   int NOT NULL DEFAULT 4 CHECK (models BETWEEN 1 AND 64),
+  tools    int NOT NULL DEFAULT 4 CHECK (tools BETWEEN 1 AND 64)
+);
+SELECT pg_catalog.pg_extension_config_dump('allgres_private.calls_at_once', '');
+
 -- As llm_providers.timeout_seconds.
 ALTER TABLE allgres_private.api_connections
   ADD COLUMN IF NOT EXISTS timeout_seconds int NOT NULL DEFAULT 45 CHECK (timeout_seconds BETWEEN 5 AND 3600);

@@ -970,6 +970,17 @@
     ]
   },
   {
+    "action": "settings.set_calls",
+    "guards": [
+      "require_admin_if_accounts_exist"
+    ],
+    "params": [
+      "models",
+      "session_token",
+      "tools"
+    ]
+  },
+  {
     "action": "providers.available",
     "guards": [
       "session_user"
@@ -1006,7 +1017,8 @@
       "oauth_token_url",
       "provider_id",
       "response_format_json_object",
-      "session_token"
+      "session_token",
+      "timeout_seconds"
     ]
   },
   {
@@ -1568,7 +1580,8 @@
       "connection_id",
       "cost_per_call_usd",
       "is_enabled",
-      "session_token"
+      "session_token",
+      "timeout_seconds"
     ]
   },
   {
