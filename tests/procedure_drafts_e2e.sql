@@ -13,7 +13,7 @@
 DROP TABLE IF EXISTS public.draft_e2e_sales;
 CREATE TABLE public.draft_e2e_sales (day date, amount int);
 INSERT INTO public.draft_e2e_sales SELECT current_date - i, 100 + i FROM generate_series(0, 8) i;
-GRANT SELECT, INSERT ON public.draft_e2e_sales TO sandbox;
+GRANT SELECT, INSERT ON public.draft_e2e_sales TO allgres_sandbox;
 
 INSERT INTO allgres_private.llm_providers (name, kind, base_url, is_enabled, allow_private_network)
 VALUES ('draft_e2e', 'openai_compat', 'http://127.0.0.1:8088/mock', true, true)

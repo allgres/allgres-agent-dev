@@ -4,6 +4,14 @@ All notable changes will be documented here.
 
 ## Unreleased
 
+- **Chat:** pressing **New chat** while the page was still opening could draw the chat twice, and the second copy erased what had been typed. It is drawn once now.
+- **Security fixes:**
+  - The dashboard checks the `Host` header against `localhost`, the bind host, IP addresses and `ALLGRES_ALLOWED_HOSTS`, and answers `421` otherwise. Without a token, a web page could point its own name at the dashboard and use it from the operator's browser (DNS rebinding). On by default when no token is set. **If you open a dashboard without a token under a name of your own, add that name.**
+  - A Function cannot be named `http_get`, `http_request`, `mcp_call` or `plpgsql`. One named `http_get` used to run in place of the built-in for agents granted it.
+  - Agent names are unique ignoring case and outer spaces. Grants match names that way, so a second agent `FIXER` could stand in for the system agent `fixer`.
+  - Revoking a host or delegation grant finds it however it is typed; hosts are stored lower-cased and trimmed.
+  - **Breaking:** the cluster roles `operator`, `worker` and `sandbox` are now `allgres_operator`, `allgres_worker` and `allgres_sandbox`. The old names could take over, and give rights to, a role already in the cluster. See [Known limitations](KNOWN_ISSUES.md#role-names).
+  - Updated `rustls`, `rustls-webpki`, `webpki-roots`, `serde` and `serde_json` for published advisories.
 - **MCP tools that take long** (docs/mcp-servers.md, "Tools that take long"): when a server offers MCP Tasks (2025-11-25 or the 2026-07-28 extension), a tool may answer with a job, and the agent or procedure goes on with its result when it is done, up to 24 hours later. A waiting job holds no connection, survives a restart without a second call, and is cancelled on the server when its task is stopped. The task's page shows it.
 - **Calls at once can be set** under **Connections → Models & prices** (`settings.set_calls`), 4 to models and 4 to tools and APIs by default, 64 at most, without a restart. Models and tools no longer share four places, so slow tools do not keep models waiting, nor the other way round. An agent's own limit (`max_concurrent_tasks`, 4) still holds.
 - **How long a call may take can be set** for each model provider and each connection (**Give up after**, 5 seconds to 1 hour; `timeout_seconds` in `provider.update` and `connections.update`). It stays 45 seconds unless you change it.

@@ -14,9 +14,9 @@
 -- Gives an agent its own PostgreSQL security identity: a NOLOGIN role,
 -- named only from the agent's own uuid (never from operator- or
 -- agent-supplied text, so the dynamic CREATE ROLE below has no injection
--- surface), a member of `sandbox` and of `worker` (the latter so the
--- runtime worker -- which only ever holds `worker` membership, never
--- `sandbox` directly beyond what GRANT sandbox TO worker already covers --
+-- surface), a member of `allgres_sandbox` and of `allgres_worker` (the latter so the
+-- runtime worker -- which only ever holds `allgres_worker` membership, never
+-- `allgres_sandbox` directly beyond what GRANT allgres_sandbox TO allgres_worker already covers --
 -- can SET LOCAL ROLE to it; SET ROLE requires membership in the target).
 -- Idempotent: re-running it for an already-provisioned agent just returns
 -- the existing role name.
@@ -63,8 +63,8 @@ BEGIN
       'CREATE ROLE %I NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS INHERIT',
       v_role
     );
-    EXECUTE format('GRANT sandbox TO %I', v_role);
-    EXECUTE format('GRANT %I TO worker', v_role);
+    EXECUTE format('GRANT allgres_sandbox TO %I', v_role);
+    EXECUTE format('GRANT %I TO allgres_worker', v_role);
     EXECUTE format('ALTER ROLE %I SET search_path = pg_temp', v_role);
     IF p_owner_pg_role IS NOT NULL THEN
       EXECUTE format('GRANT %I TO %I', p_owner_pg_role, v_role);
@@ -102,6 +102,10 @@ BEGIN
     IF v_owner_pg_role IS NULL THEN
       RAISE EXCEPTION 'fn_create_agent: creator user not found or not yet provisioned' USING ERRCODE = 'P0001';
     END IF;
+  END IF;
+  SELECT name INTO v_role FROM allgres_private.agents WHERE lower(btrim(name)) = lower(btrim(p_name));
+  IF FOUND THEN
+    RAISE EXCEPTION 'an agent named % already exists (case and outer spaces do not count)', v_role USING ERRCODE = '23505';
   END IF;
   INSERT INTO allgres_private.agents (name, created_by_user_id)
   VALUES (btrim(p_name), p_creator_user_id)
@@ -1043,6 +1047,7 @@ SECURITY DEFINER
 SET search_path = allgres_private, pg_temp
 AS $fn$
 BEGIN
+  IF p_type = 'http_host' THEN p_ref := lower(btrim(p_ref)); END IF;
   INSERT INTO allgres_private.permissions (agent_id, resource_type, resource_ref)
   VALUES (p_agent_id, p_type, p_ref)
   ON CONFLICT (agent_id, resource_type, resource_ref) DO NOTHING;
@@ -1060,7 +1065,9 @@ SET search_path = allgres_private, pg_temp
 AS $fn$
 BEGIN
   DELETE FROM allgres_private.permissions
-  WHERE agent_id = p_agent_id AND resource_type = p_type AND resource_ref = p_ref;
+  WHERE agent_id = p_agent_id AND resource_type = p_type
+    -- As agent_has_permission matches them: one left behind would still hold.
+    AND lower(btrim(resource_ref)) = lower(btrim(p_ref));
   PERFORM allgres_private.audit('permissions.revoke', jsonb_build_object('agent_id', p_agent_id, 'type', p_type, 'ref', p_ref));
   RETURN jsonb_build_object('ok', true);
 END;

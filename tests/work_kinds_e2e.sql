@@ -7,7 +7,7 @@ DELETE FROM allgres_private.schedules WHERE name = 'work_e2e';
 DROP TABLE IF EXISTS public.work_e2e_facts;
 CREATE TABLE public.work_e2e_facts (word text);
 INSERT INTO public.work_e2e_facts VALUES ('Allgres mock');
-GRANT SELECT, INSERT ON public.work_e2e_facts TO sandbox;
+GRANT SELECT, INSERT ON public.work_e2e_facts TO allgres_sandbox;
 
 INSERT INTO allgres_private.llm_providers (name, kind, base_url, is_enabled, allow_private_network)
 VALUES ('work_e2e', 'openai_compat', 'http://127.0.0.1:8088/mock', true, true)

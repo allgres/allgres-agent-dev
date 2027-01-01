@@ -2585,14 +2585,17 @@ function renderConvList(){
   el.querySelectorAll('.convItem').forEach(b=>b.onclick=()=>{convPicked=true;convPickSeq++;state.convId=b.dataset.id;showConv()});
 }
 async function newConv(opts){
+  // Picked from the click on: the page must not open a chat of its own meanwhile,
+  // which would take what is typed and then be replaced.
+  convPicked=true;
   try{
     const my=++convPickSeq,r=await rpc('conv.new',opts);
     if(my!==convPickSeq)return void await loadConvList();
-    convPicked=true;state.convId=r.conversation_id;
+    state.convId=r.conversation_id;
     await loadConvList();
     await showConv();
     $('#convInput')?.focus();
-  }catch(e){toast(e.message);if(!opts.agent_id&&!opts.project_id)newConvModal()}
+  }catch(e){toast(e.message);if($('#convPane')&&!$('#convPane').innerHTML)showConv();if(!opts.agent_id&&!opts.project_id)newConvModal()}
 }
 async function newConvModal(){
   const admin=state.me?.role==='admin';
@@ -2632,10 +2635,14 @@ async function showConv(){
   if(c.kind==='room'){state.roomId=c.conversation_id;await roomsPage(pane);return}
   await chatPane(pane,c);
 }
+// Opening the page and a click can both draw the same chat. Only the last one may:
+// an earlier one that finishes later would wipe what is being typed.
+let convPaneSeq=0;
 async function chatPane(pane,c){
+  const my=++convPaneSeq;
   state.convBusy=null;state.convQueued='';
   const [mine,available]=await Promise.all([rpc('agents.mine'),rpc('providers.available').catch(()=>({providers:[]}))]);
-  if(state.convId!==c.conversation_id)return;
+  if(my!==convPaneSeq||state.convId!==c.conversation_id)return;
   const agent=(mine.agents||[]).find(a=>a.agent_id===c.agent_id);
   const ready=Boolean(agent&&agent.provider&&agent.model);
   const label=c.project?`${esc(c.project)} · ${esc(c.agent)}`:esc(c.agent);

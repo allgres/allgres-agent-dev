@@ -895,6 +895,42 @@ test('a chat started before the page has its list is kept when the list arrives 
   await page.unrouteAll({ behavior: 'wait' });
 });
 
+test('a chat started while the page opens is drawn once, so what is typed stays', async ({ page }) => {
+  await login(page, 'ui_admin', 'ui-admin-password');
+  // The page's first list already has the new chat, so the page opens it too; its slower copy must not replace the one in use.
+  let made, asked, slow = null;
+  const isMade = new Promise(r => { made = r; }), isAsked = new Promise(r => { asked = r; });
+  let listed = false, held = false;
+  await page.route('**/api/v1/rpc', async route => {
+    const { action } = route.request().postDataJSON();
+    if (action === 'conv.list' && !listed) { listed = true; await isMade; return route.continue(); }
+    if (action === 'conv.new') {
+      const r = await route.fetch();
+      held = true; made();
+      // Time for the page to open it on its own, which it should not do.
+      await Promise.race([isAsked, new Promise(res => setTimeout(res, 1500))]);
+      return route.fulfill({ response: r });
+    }
+    if (action === 'agents.mine' && held && !slow) {
+      const r = await route.fetch();
+      asked();
+      slow = new Promise(res => setTimeout(res, 2500));
+      await slow;
+      return route.fulfill({ response: r });
+    }
+    return route.continue();
+  });
+  await go(page, 'Chat');
+  await page.locator('#convNew').click();
+  await expect(page.locator('#convInput')).toBeFocused();
+  await page.locator('#convInput').fill('half a question');
+  await slow;
+  await page.waitForTimeout(500);
+  await expect(page.locator('#convInput')).toHaveValue('half a question');
+  await expect(page.locator('#convInput')).toBeFocused();
+  await page.unrouteAll({ behavior: 'wait' });
+});
+
 test('while an answer is on its way the button row offers Stop, send after the answer, and send now', async ({ page }) => {
   await login(page, 'ui_admin', 'ui-admin-password');
   // The server's own behaviour is covered by the selftest; here the page is given a busy thread.

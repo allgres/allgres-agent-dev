@@ -17,8 +17,8 @@ DROP TABLE IF EXISTS public.fcall_e2e_writes, public.fcall_e2e_x;
 CREATE TABLE public.fcall_e2e_writes (run text);
 CREATE TABLE public.fcall_e2e_x (x int);
 INSERT INTO public.fcall_e2e_x VALUES (1);
-GRANT INSERT ON public.fcall_e2e_writes TO sandbox;
-GRANT SELECT ON public.fcall_e2e_x TO sandbox;
+GRANT INSERT ON public.fcall_e2e_writes TO allgres_sandbox;
+GRANT SELECT ON public.fcall_e2e_x TO allgres_sandbox;
 
 -- The mock counts since the worker started, so each run of this file marks its calls.
 CREATE FUNCTION pg_temp.mark(p_body text) RETURNS text LANGUAGE sql AS $w$

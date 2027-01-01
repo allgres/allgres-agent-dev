@@ -9,6 +9,23 @@ The alpha does not provide extension upgrade scripts. Install it into a new
 database. Until the first stable release, schema and API compatibility may
 change between alpha versions.
 
+### Role names
+
+Builds before this one created cluster-wide roles named plain `operator`,
+`worker` and `sandbox`. They are now `allgres_operator`, `allgres_worker` and
+`allgres_sandbox`. Roles belong to the cluster, so dropping the extension or
+its database leaves the old ones, and the new build does not touch them: they
+may be yours. If only Allgres used them, remove them once the last older
+database is gone: `DROP OWNED BY operator, worker, sandbox` in each database,
+then `DROP ROLE operator, worker, sandbox`. A login that used `operator`, and
+your own `GRANT ... TO sandbox` for agents, need the new name.
+
+### Names an older database may hold
+
+A Function named `http_get`, `http_request`, `mcp_call` or `plpgsql`, or two
+agents whose names differ only in case or outer spaces, can no longer be
+stored. Rename them in the old database before copying its data into a new one.
+
 ## Deployment coverage
 
 - PostgreSQL 16, 17, and 18 are covered by CI.
