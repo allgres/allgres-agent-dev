@@ -194,7 +194,6 @@ as_pg pg_dumpall --globals-only -f "$SCRATCH/dumps/globals.sql"
 
 as_pg "$PG_BIN/initdb" -D "$SCRATCH/logical_restore" --auth=trust > "$SCRATCH/logs/initdb.log" 2>&1
 cat >> "$SCRATCH/logical_restore/postgresql.conf" <<EOF
-shared_preload_libraries = 'allgres'
 port = $FRESH_PORT
 unix_socket_directories = '$SCRATCH/sock'
 EOF
@@ -227,6 +226,8 @@ fi
 # same agent's *real* policies row arriving right behind it in the dump.
 as_pg pg_restore -h "$SCRATCH/sock" -p "$FRESH_PORT" -d postgres --no-owner --role=postgres \
   --schema-only "$SCRATCH/dumps/postgres.dump" > "$SCRATCH/logs/restore_schema.log" 2>&1
+as_pg psql -h "$SCRATCH/sock" -p "$FRESH_PORT" -d postgres -v ON_ERROR_STOP=1 -qc \
+  "SELECT allgres_private.prepare_restore()" > "$SCRATCH/logs/prepare_restore.log"
 as_pg pg_restore -h "$SCRATCH/sock" -p "$FRESH_PORT" -d postgres --no-owner --role=postgres \
   --data-only --disable-triggers "$SCRATCH/dumps/postgres.dump" > "$SCRATCH/logs/restore_data.log" 2>&1
 

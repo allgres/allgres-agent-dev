@@ -774,7 +774,3 @@ END;
 $fn$;
 CREATE TRIGGER procedure_draft_deleted_trg BEFORE DELETE ON allgres_private.procedure_drafts
   FOR EACH ROW EXECUTE FUNCTION allgres_private.procedure_draft_deleted();
-
-SELECT pg_catalog.pg_extension_config_dump('allgres_private.procedure_drafts', '');
-SELECT pg_catalog.pg_extension_config_dump('allgres_private.procedure_draft_runs', '');
-SELECT pg_catalog.pg_extension_config_dump('allgres_private.procedure_draft_tasks', '');

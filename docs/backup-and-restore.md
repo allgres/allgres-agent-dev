@@ -6,9 +6,7 @@ roles](security.md#per-agent-roles).
 `scripts/backup_drill.sh` is a runnable, re-runnable drill against a real
 local PostgreSQL 16 install (bare-metal, not `docker-compose` — that path is
 `scripts/smoke.sh`) that proves both backup strategies below actually work
-with Allgres installed, not just that the commands exist. It is what first
-caught the two bugs described in KNOWN_ISSUES.md, item 18; run it again if
-either regresses.
+with Allgres installed, not just that the commands exist.
 
 **Physical (`pg_basebackup` + WAL archiving + PITR).** Covers everything,
 including per-agent PostgreSQL roles (`agents.pg_role`) automatically, since
@@ -16,37 +14,33 @@ it copies the actual data files. Standard PostgreSQL procedure — take a
 base backup, archive WAL, restore with a `recovery_target_time` — nothing
 Allgres-specific to it.
 
-**Logical (`pg_dump` + `pg_dumpall --globals-only`).** Needs two things this
-extension does that a generic `pg_dump` would otherwise miss silently:
+**Logical (`pg_dump` + `pg_dumpall --globals-only`).** Every table is dumped
+whole, seeded rows an operator edited or deleted included. Left out on
+purpose: signed-in browser sessions (the table holds working tokens; people
+sign in again), OAuth sign-ins in progress, the per-transaction context of a
+local call, and the SQL function allowlist (the extension's own list).
 
-- **Roles are cluster-global.** `agents.pg_role` values (real `NOLOGIN`
-  PostgreSQL roles, see [Per-agent roles](security.md#per-agent-roles)) are not part of
-  any database dump — restoring onto a fresh cluster needs
-  `pg_dumpall --globals-only` applied first, or every agent's row-level
-  isolation is gone even though the row data itself restored fine.
-- **Restore in two passes, not one.** `sql/control_plane.sql` and
-  `sql/seed_data.sql` register
-  every table holding real operator/agent state via
-  `pg_extension_config_dump()` (agents, sessions, tasks, policies and their
-  history, permissions, execution rules, projects, execution logs, human approvals, change
-  proposals, provider secrets, agent memories, and the outbound/SQL/OAuth
-  call queues), so a plain
-  `pg_dump` now actually includes this extension's data — it silently did
-  not, before KNOWN_ISSUES.md item 18. Restoring it needs
-  `pg_restore --schema-only` first (creates the extension and its own seed
-  data), then `pg_restore --data-only --disable-triggers` (loads everything
-  else with triggers off — `agents_ensure_policy`, see [Per-agent
-  roles](security.md#per-agent-roles), would otherwise create a default policy row for
-  each restored agent that collides with that agent's real one arriving
-  right behind it in the same dump). A single-pass `pg_restore dump.file`
-  will fail on that collision; `--disable-triggers` alone does not fix it
-  either, since `pg_restore --help` documents that the flag only takes
-  effect during a `--data-only` restore.
-- One accepted, permanent limitation of the exclusion-filter approach: an
-  operator's own edit to a *built-in* provider row (base_url, is_enabled,
-  allow_private_network, a stored secret) does not survive a
-  `pg_dump`-based restore — only a wholly new provider row would. Physical
-  backup has no such gap.
+A dump made by a build before this one lacks most tables (users,
+conversations, rooms and more). PostgreSQL decides this when the extension is
+created, so an existing install needs a physical backup instead.
+
+The restore below has three things a plain `pg_restore` would get wrong:
+
+- **Roles are cluster-global.** The per-agent roles (`agents.pg_role`, see
+  [Per-agent roles](security.md#per-agent-roles)) are in no database dump.
+  Apply `pg_dumpall --globals-only` first.
+- **The worker must not be attached yet.** It would act on half-restored
+  rows. On the new server, leave `allgres` out of `shared_preload_libraries`
+  until the restore is done (or restore into a database other than
+  `ALLGRES_DATABASE`).
+- **A new install is not empty.** `CREATE EXTENSION` seeds agents, providers
+  and more. `prepare_restore()` clears them so that the dump's own rows take
+  their place. It needs a superuser and refuses a database that is in use or
+  that the worker is attached to.
+
+Restore with the same Allgres version the dump was made with, and give the new
+server the same `ALLGRES_SECRET_KEY`: stored keys are encrypted with it, and
+it is not in the dump.
 
 **Schedule and retention.** Neither strategy is scheduled or pruned by
 anything in this repo — that part is standard PostgreSQL operations, not
@@ -60,16 +54,26 @@ second, independent copy that doesn't depend on WAL continuity. Whatever
 you pick, restore it somewhere non-production on a schedule too — a
 backup nobody has restored is a hope, not a plan.
 
-**Restore checklist (logical, the two-pass restore above):**
+**Restore checklist (logical):**
 
 ```bash
-pg_dumpall --globals-only -f globals.sql          # 1. roles first
-psql -f globals.sql                               #    onto the fresh cluster
-pg_restore --schema-only -d <db> backup.dump       # 2. extension + seed data
-pg_restore --data-only --disable-triggers -d <db> backup.dump  # 3. everything else
+# on the old server
+pg_dumpall --globals-only -f globals.sql
+pg_dump -Fc -d <db> -f backup.dump
+
+# on the new server, without allgres in shared_preload_libraries
+psql -d postgres -f globals.sql                    # "role postgres already exists" is expected
+pg_restore --schema-only -d <db> backup.dump
+psql -d <db> -c "SELECT allgres_private.prepare_restore()"
+pg_restore --data-only --disable-triggers -d <db> backup.dump
+# then set shared_preload_libraries = 'allgres' and the secret key, and restart
 ```
+
+`pg_restore` must report no errors. `scripts/backup_restore_test.sh [db]` does
+all of this into a temporary database on the same server and compares every
+table row by row; CI runs it on PostgreSQL 16, 17 and 18.
 
 Then run `SELECT allgres_public.fn_selftest();` once against the restored
 database — it's a live diagnostic safe to run against real data (see
-[Tests](testing.md)), and a clean pass is a real signal the restore actually
-landed in a working state, not just that the commands returned success.
+[Tests](testing.md)). On an install with much data of its own a few cases can
+fail on the original too, so compare the two results.

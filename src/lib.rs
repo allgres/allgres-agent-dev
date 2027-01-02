@@ -182,7 +182,9 @@ extension_sql_file!("../sql/step_trials.sql", name = "step_trials", requires = [
 extension_sql_file!("../sql/procedure_drafts.sql", name = "procedure_drafts", requires = ["step_trials"]);
 // A cheaper model for work an agent does.
 extension_sql_file!("../sql/work_trials.sql", name = "work_trials", requires = ["procedure_drafts"]);
-extension_sql_file!("../sql/selftest_adjust.sql", name = "selftest_adjust", requires = ["work_trials"]);
+// After the last table: registers every one of them for pg_dump.
+extension_sql_file!("../sql/backup.sql", name = "backup", requires = ["work_trials"]);
+extension_sql_file!("../sql/selftest_adjust.sql", name = "selftest_adjust", requires = ["backup"]);
 extension_sql_file!("../sql/selftest_work_trials.sql", name = "selftest_work_trials", requires = ["selftest_adjust"]);
 extension_sql_file!("../sql/selftest_fn_call.sql", name = "selftest_fn_call", requires = ["selftest_work_trials"]);
 extension_sql_file!("../sql/selftest_mcp_tasks.sql", name = "selftest_mcp_tasks", requires = ["selftest_fn_call"]);

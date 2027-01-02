@@ -128,6 +128,8 @@ jobs:
           sudo -u postgres psql -p "$PGPORT" -d postgres -v ON_ERROR_STOP=1 -f tests/legacy_reserved_name_row.sql
           sudo -u postgres psql -p "$PGPORT" -d postgres -v ON_ERROR_STOP=1 -f tests/delegation_e2e.sql
           sudo -u postgres psql -p "$PGPORT" -d postgres -v ON_ERROR_STOP=1 -f tests/capability_governance.sql
+          sudo -u postgres psql -p "$PGPORT" -d postgres -v ON_ERROR_STOP=1 -f tests/backup_fixture.sql
+          sudo -u postgres env PGPORT="$PGPORT" bash scripts/backup_restore_test.sh
 
       - name: PostgreSQL log on failure
         if: failure()

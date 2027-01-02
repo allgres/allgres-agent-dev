@@ -5,6 +5,7 @@ All notable changes will be documented here.
 ## Unreleased
 
 - **Chat:** pressing **New chat** while the page was still opening could draw the chat twice, and the second copy erased what had been typed. It is drawn once now.
+- **Backup:** `pg_dump` takes every table. It used to leave out 69 of 114, users, conversations, rooms and decision records among them, and functions, procedures and providers failed to restore. A restore now gives back the same rows, edits to seeded agents and providers included. It has one new step, `allgres_private.prepare_restore()`; see [Backup and restore](docs/backup-and-restore.md). **Databases created by an earlier build still dump incompletely: use `pg_basebackup` for them.**
 - **Security fixes:**
   - The dashboard checks the `Host` header against `localhost`, the bind host, IP addresses and `ALLGRES_ALLOWED_HOSTS`, and answers `421` otherwise. Without a token, a web page could point its own name at the dashboard and use it from the operator's browser (DNS rebinding). On by default when no token is set. **If you open a dashboard without a token under a name of your own, add that name.**
   - A Function cannot be named `http_get`, `http_request`, `mcp_call` or `plpgsql`. One named `http_get` used to run in place of the built-in for agents granted it.

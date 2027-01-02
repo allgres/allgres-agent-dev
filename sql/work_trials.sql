@@ -790,8 +790,3 @@ RETURNS jsonb LANGUAGE sql STABLE SET search_path = allgres_private, pg_temp AS 
     SELECT 'new_models', jsonb_array_length(m), m->0->>'model' FROM (SELECT work_new_models(k.kind_id) AS m
       WHERE EXISTS (SELECT 1 FROM work_trials t WHERE t.kind_id = k.kind_id) OFFSET 0) y WHERE m <> '[]'::jsonb) n
 $fn$;
-
-SELECT pg_catalog.pg_extension_config_dump('allgres_private.work_trials', '');
-SELECT pg_catalog.pg_extension_config_dump('allgres_private.work_trial_models', '');
-SELECT pg_catalog.pg_extension_config_dump('allgres_private.work_trial_runs', '');
-SELECT pg_catalog.pg_extension_config_dump('allgres_private.task_models', '');

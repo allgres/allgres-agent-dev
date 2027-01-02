@@ -79,6 +79,20 @@ BEGIN
     WHERE s.nspname IN ('allgres', 'allgres_public', 'allgres_private', 'allgres_functions')
       AND o.rolname IN ('operator', 'worker', 'sandbox'));
   v := v || jsonb_build_object('name', 'roles_of_the_cluster_are_not_taken_over', 'ok', ok);
+
+  -- pg_dump takes every table, whole; a new one is not forgotten.
+  SELECT string_agg(c.relname, ', ') INTO x
+  FROM pg_catalog.pg_class c CROSS JOIN pg_catalog.pg_extension e
+  WHERE e.extname = 'allgres' AND c.relnamespace = 'allgres_private'::regnamespace AND c.relkind IN ('r', 'p')
+    AND c.relname <> ALL (tables_not_dumped())
+    AND COALESCE(e.extcondition[array_position(e.extconfig, c.oid)], 'missing') <> '';
+  v := v || jsonb_build_object('name', 'pg_dump_takes_every_table', 'ok', x IS NULL, 'missing', x);
+  ok := false;
+  BEGIN
+    PERFORM prepare_restore();
+  EXCEPTION WHEN insufficient_privilege THEN ok := EXISTS (SELECT 1 FROM agents WHERE name = 'system_root');
+  END;
+  v := v || jsonb_build_object('name', 'prepare_restore_needs_a_superuser', 'ok', ok);
   RETURN v;
 EXCEPTION WHEN OTHERS THEN
   GET STACKED DIAGNOSTICS x = PG_EXCEPTION_CONTEXT;

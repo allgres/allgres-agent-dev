@@ -2109,7 +2109,6 @@ CREATE TABLE IF NOT EXISTS allgres_private.calls_at_once (
   models   int NOT NULL DEFAULT 4 CHECK (models BETWEEN 1 AND 64),
   tools    int NOT NULL DEFAULT 4 CHECK (tools BETWEEN 1 AND 64)
 );
-SELECT pg_catalog.pg_extension_config_dump('allgres_private.calls_at_once', '');
 
 -- As llm_providers.timeout_seconds.
 ALTER TABLE allgres_private.api_connections
