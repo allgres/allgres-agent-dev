@@ -26,6 +26,12 @@ A Function named `http_get`, `http_request`, `mcp_call` or `plpgsql`, or two
 agents whose names differ only in case or outer spaces, can no longer be
 stored. Rename them in the old database before copying its data into a new one.
 
+### Logical backups of older builds
+
+`pg_dump` of a database created by an earlier build leaves out users,
+conversations, rooms and most other tables. Back such an install up with
+`pg_basebackup`. See [Backup and restore](docs/backup-and-restore.md).
+
 ## Deployment coverage
 
 - PostgreSQL 16, 17, and 18 are covered by CI.

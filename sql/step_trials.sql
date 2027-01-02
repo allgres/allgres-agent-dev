@@ -778,8 +778,3 @@ RETURNS jsonb LANGUAGE sql STABLE SET search_path = allgres_private, pg_temp AS 
         WHERE EXISTS (SELECT 1 FROM step_trials t WHERE t.procedure_id = s.procedure_id AND t.step = s.step) OFFSET 0) y WHERE m <> '[]'::jsonb) n
     WHERE NOT p.is_draft) x
 $fn$;
-
-SELECT pg_catalog.pg_extension_config_dump('allgres_private.step_cases', '');
-SELECT pg_catalog.pg_extension_config_dump('allgres_private.step_trials', '');
-SELECT pg_catalog.pg_extension_config_dump('allgres_private.step_trial_models', '');
-SELECT pg_catalog.pg_extension_config_dump('allgres_private.step_trial_answers', '');

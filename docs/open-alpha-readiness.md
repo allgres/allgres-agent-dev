@@ -28,6 +28,18 @@ Found in the review of 2026-10-23 and left on a branch until 2027-01. Each has a
 
 Not changed: `permissions.grant` stays the operator's unrestricted tool (docs/canvas.md), so it does not apply the Canvas ceiling and may name a system agent.
 
+## Logical backup
+
+`pg_dump` left out 69 of 114 tables (users, conversations, rooms, decision records and more), and 4 of those it did include failed to restore because their rows collided with the seeded ones.
+
+| Slice | Accepted when | State |
+| --- | --- | --- |
+| Every table is dumped | A new table is included without anyone listing it; `fn_selftest` fails if one is not | done: `sql/backup.sql`, `sql/selftest_security.sql` |
+| An exact restore | Every dumped table has the same rows after the documented restore, a seeded row that was edited or deleted included, with no restore error | done: `scripts/backup_restore_test.sh`; on a new server, sign-in and an earlier conversation went on |
+| Kept that way | CI dumps, restores and compares on PostgreSQL 16, 17 and 18 | in `.github/workflows/ci.yml`; run here on PostgreSQL 16 |
+
+Not in a dump, on purpose: signed-in browser sessions (the table holds working tokens), OAuth sign-ins in progress, the per-transaction context of a local call, and the SQL function allowlist (the extension's own list). `prepare_restore` is a step of its own, because clearing rows must not happen unasked.
+
 ## Final alpha gates in progress
 
 - Browser role, direct-navigation, keyboard, and mobile regression tests run against an isolated real dashboard.

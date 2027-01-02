@@ -496,6 +496,3 @@ BEGIN
   RETURN jsonb_build_object('ok', true, 'verdict', CASE WHEN p_correct THEN 'pass' ELSE 'fail' END);
 END;
 $fn$;
-
-SELECT pg_catalog.pg_extension_config_dump('allgres_private.work_kinds', '');
-SELECT pg_catalog.pg_extension_config_dump('allgres_private.work_results', '');
