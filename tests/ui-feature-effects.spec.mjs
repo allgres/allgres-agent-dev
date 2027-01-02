@@ -710,6 +710,29 @@ test('how long a call may take is set in the form of a provider and of a connect
   await expect.poll(connection).toBe(120);
 });
 
+test('how long records are kept is set under Settings, forever when empty', async ({ page }) => {
+  await login(page, 'ui_admin', 'ui-admin-password');
+  const set = async () => { const r = await api(page, { action: 'settings.retention' }); return [r.work_days, r.chats_days, r.audit_days]; };
+  expect(await set()).toEqual([null, null, null]);
+  await go(page, 'Settings');
+  await expect(page.locator('#keepWork')).toHaveValue('');
+  await page.locator('#keepWork').fill('0');
+  await page.locator('#saveKeep').click();
+  await expect(page.getByText('days must be from 1 to 36500')).toBeVisible();
+  await page.locator('#keepWork').fill('90');
+  await page.locator('#keepAudit').fill('365');
+  await page.locator('#saveKeep').click();
+  await expect.poll(set).toEqual([90, null, 365]);
+  await page.reload();
+  await go(page, 'Settings');
+  await expect(page.locator('#keepWork')).toHaveValue('90');
+  await expect(page.locator('#keepChats')).toHaveValue('');
+  await page.locator('#keepWork').fill('');
+  await page.locator('#keepAudit').fill('');
+  await page.locator('#saveKeep').click();
+  await expect.poll(set).toEqual([null, null, null]);
+});
+
 test('how many calls go out at once is set under Models & prices', async ({ page }) => {
   await login(page, 'ui_admin', 'ui-admin-password');
   const set = async () => (await api(page, { action: 'settings.get' })).calls_at_once;

@@ -17,7 +17,7 @@ pub(crate) fn valid_uuid(s: &str) -> bool {
         })
 }
 
-pub(crate) fn handle_rpc_stream(mut stream: UnixStream, ready: bool) {
+pub(crate) fn handle_rpc_stream(mut stream: UnixStream, waiting: Option<&str>) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
 
@@ -33,10 +33,9 @@ pub(crate) fn handle_rpc_stream(mut stream: UnixStream, ready: bool) {
         // Reject malformed JSON here rather than letting a ::jsonb cast abort
         // the transaction inside Postgres.
         Ok(text) if serde_json::from_str::<Value>(text).is_ok() => {
-            if ready {
-                dashboard_rpc(text)
-            } else {
-                json!({"ok": false, "error": "extension_not_installed"}).to_string()
+            match waiting {
+                None => dashboard_rpc(text),
+                Some(why) => json!({"ok": false, "error": why}).to_string(),
             }
         }
         _ => json!({"ok": false, "error": "invalid_json_request"}).to_string(),

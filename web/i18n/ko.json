@@ -1370,7 +1370,16 @@
    "Calls at once": "동시 호출 수",
    "How many calls may be on their way at the same time, for all agents together, from 1 to 64. More wait their turn. Set models to 1 for a local model that answers one at a time. A change applies within seconds; calls already on their way are finished.": "모든 에이전트를 합쳐 한 번에 나갈 수 있는 호출 수입니다. 1~64이고, 넘는 호출은 차례를 기다립니다. 한 번에 하나만 답하는 로컬 모델이면 모델을 1로 두세요. 바꾸면 몇 초 안에 적용되고, 이미 나간 호출은 끝까지 진행합니다.",
    "To models": "모델",
-   "To tools and APIs": "도구와 API"
+   "To tools and APIs": "도구와 API",
+   "How long to keep records": "기록 보관 기간",
+   "In days. Empty keeps them forever. What is older is removed for good, a little at a time. What is still going on or waits for a person stays.": "일 단위입니다. 비워 두면 계속 보관합니다. 기간이 지난 기록은 조금씩 완전히 삭제됩니다. 아직 진행 중이거나 사람을 기다리는 것은 남습니다.",
+   "Finished work": "끝난 작업",
+   "Chats and room messages": "대화와 룸 메시지",
+   "Audit log and decision records": "감사 기록과 결정 기록",
+   "forever": "계속 보관",
+   "Database size: {0} MB": "데이터베이스 크기: {0} MB",
+   "Rows removed so far: {0}": "지금까지 삭제한 행: {0}",
+   "This removes what is older now, and it cannot be undone: {0} finished pieces of work, {1} chats, {2} audit entries (10000 means that many or more). Go on?": "기간이 지난 기록을 삭제하며 되돌릴 수 없습니다: 끝난 작업 {0}건, 대화 {1}건, 감사 기록 {2}건(10000이면 그 이상). 계속할까요?"
   }
  }
 }

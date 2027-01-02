@@ -124,12 +124,19 @@ jobs:
           sudo -u postgres psql -p "$PGPORT" -d postgres -v ON_ERROR_STOP=1 -f tests/procedure_drafts_e2e.sql
           sudo -u postgres psql -p "$PGPORT" -d postgres -v ON_ERROR_STOP=1 -f tests/procedure_drafts_outside_e2e.sql
           sudo -u postgres psql -p "$PGPORT" -d postgres -v ON_ERROR_STOP=1 -f tests/work_trials_e2e.sql
+          sudo -u postgres psql -p "$PGPORT" -d postgres -v ON_ERROR_STOP=1 -f tests/retention_e2e.sql
           sudo -u postgres psql -p "$PGPORT" -d postgres -v ON_ERROR_STOP=1 -f tests/mcp_e2e.sql
           sudo -u postgres psql -p "$PGPORT" -d postgres -v ON_ERROR_STOP=1 -f tests/legacy_reserved_name_row.sql
           sudo -u postgres psql -p "$PGPORT" -d postgres -v ON_ERROR_STOP=1 -f tests/delegation_e2e.sql
           sudo -u postgres psql -p "$PGPORT" -d postgres -v ON_ERROR_STOP=1 -f tests/capability_governance.sql
           sudo -u postgres psql -p "$PGPORT" -d postgres -v ON_ERROR_STOP=1 -f tests/backup_fixture.sql
           sudo -u postgres env PGPORT="$PGPORT" bash scripts/backup_restore_test.sh
+
+      - name: ALTER EXTENSION allgres UPDATE from the last release
+        run: |
+          python3 scripts/make_upgrade_sql.py --check
+          gunzip -c tests/upgrade/allgres--0.1.0-alpha.3.sql.gz > "$("$PG_CONFIG" --sharedir)/extension/allgres--0.1.0-alpha.3.sql"
+          sudo -u postgres env PGPORT="$PGPORT" bash scripts/upgrade_test.sh
 
       - name: PostgreSQL log on failure
         if: failure()

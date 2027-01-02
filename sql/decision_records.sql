@@ -97,6 +97,9 @@ RETURNS trigger
 LANGUAGE plpgsql
 AS $fn$
 BEGIN
+  IF TG_OP = 'DELETE' AND COALESCE(to_jsonb(OLD)->>'created_at', to_jsonb(OLD)->>'labeled_at')::timestamptz < allgres_private.retention_cutoff('audit') THEN
+    RETURN OLD;  -- sql/retention.sql
+  END IF;
   RAISE EXCEPTION 'decision records are append-only; add a label instead' USING ERRCODE = 'P0001';
 END;
 $fn$;

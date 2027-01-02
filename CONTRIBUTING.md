@@ -15,6 +15,10 @@ Before opening a pull request:
 3. Run the self-test again from a separate connection to verify idempotency.
 4. Run `cargo test --lib` and the relevant SQL or HTTP integration tests.
 
+Changes in `sql/` must also update the upgrade script with
+`python3 scripts/make_upgrade_sql.py`; see [Upgrading](docs/upgrading.md#for-developers)
+for changes to tables that already exist.
+
 Changes to `dashboard_rpc` must also update `sql/rpc_catalog.json` with
 `python3 scripts/gen_rpc_catalog.py`. Security-sensitive SQL functions should
 use the narrowest possible owner and privilege set; do not broaden

@@ -533,3 +533,10 @@ fn node_body_stops_at_its_own_closing_brace() {
 fn unparseable_input_is_reported_rather_than_silently_empty() {
     assert_eq!(analyze_dump("")["ok"], false);
 }
+
+/// The worker waits while the two differ (runtime_worker::not_ready).
+#[test]
+fn library_and_control_file_have_one_version() {
+    let control = include_str!("../allgres.control");
+    assert!(control.contains(&format!("default_version = '{}'", crate::VERSION)), "{control}");
+}

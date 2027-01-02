@@ -970,6 +970,30 @@
     ]
   },
   {
+    "action": "settings.retention",
+    "guards": [
+      "require_admin_if_accounts_exist"
+    ],
+    "params": [
+      "audit_days",
+      "chats_days",
+      "session_token",
+      "work_days"
+    ]
+  },
+  {
+    "action": "settings.set_retention",
+    "guards": [
+      "require_admin_if_accounts_exist"
+    ],
+    "params": [
+      "audit_days",
+      "chats_days",
+      "session_token",
+      "work_days"
+    ]
+  },
+  {
     "action": "settings.set_calls",
     "guards": [
       "require_admin_if_accounts_exist"

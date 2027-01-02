@@ -1,6 +1,6 @@
 -- Claim is the authorization boundary. An already claimed external request
 -- cannot be recalled; queued requests are checked against live state here.
-CREATE TABLE allgres_private.execution_rules (
+CREATE TABLE IF NOT EXISTS allgres_private.execution_rules (
   agent_id uuid NOT NULL REFERENCES allgres_private.agents(agent_id) ON DELETE CASCADE,
   action text NOT NULL CHECK (action IN ('call_function', 'execute_sql', 'run_procedure')),
   resource text NOT NULL DEFAULT '*',
@@ -100,7 +100,7 @@ $fn$;
 
 -- A custom GUC is writable by agent code, so it is not an approval token.
 -- Only the worker can establish this backend/transaction-local context.
-CREATE TABLE allgres_private.local_execution_context (
+CREATE TABLE IF NOT EXISTS allgres_private.local_execution_context (
   backend_pid int PRIMARY KEY,
   transaction_id xid8 NOT NULL,
   queue text NOT NULL,

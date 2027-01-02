@@ -356,7 +356,8 @@ DEFINER`, was always the function owner, never the querying agent's role).
 `agent_may_read` takes the resolved agent_id as a parameter instead, for
 exactly this reason.
 
-`execution_logs` is append-only, enforced by trigger and by `REVOKE`.
+`execution_logs` is append-only, enforced by trigger and by `REVOKE`. The one
+exception is a number of days an admin sets ([retention.md](retention.md)).
 
 ### Real PL/pgSQL Functions
 

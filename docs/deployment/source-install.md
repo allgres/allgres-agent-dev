@@ -193,6 +193,9 @@ CREATE EXTENSION IF NOT EXISTS pgcrypto;   -- optional, encrypts secrets at rest
 CREATE EXTENSION allgres;
 ```
 
+To move an existing installation to a newer version, see
+[Upgrading](../upgrading.md).
+
 ## Installing without a restart
 
 The `shared_preload_libraries` restart above is a real PostgreSQL

@@ -8,8 +8,8 @@
 -- (sections 1-8 below). Every object is defined exactly once, in
 -- dependency order; there are no superseded copies left behind by earlier
 -- migrations. The file is idempotent (CREATE OR REPLACE, IF NOT EXISTS,
--- ON CONFLICT DO NOTHING), so a fresh install can replay it safely. Alpha
--- releases require a fresh database until an upgrade contract is published.
+-- ON CONFLICT DO NOTHING), so a fresh install can replay it safely, and
+-- an upgrade can run the parts that changed (docs/upgrading.md).
 --
 -- Sections 9-14 (the operator API, seed data, selftest, grants, the
 -- allgres facade + dashboard RPC, and the final ownership pass) live in
@@ -2736,6 +2736,10 @@ RETURNS trigger
 LANGUAGE plpgsql
 AS $fn$
 BEGIN
+  -- Only what is past the time an admin set may go (sql/retention.sql).
+  IF TG_OP = 'DELETE' AND OLD.created_at < GREATEST(allgres_private.retention_cutoff('work'), allgres_private.retention_cutoff('chats')) THEN
+    RETURN OLD;
+  END IF;
   RAISE EXCEPTION 'execution_logs are append-only'
     USING ERRCODE = 'P0001';
 END;
@@ -2754,6 +2758,9 @@ RETURNS trigger
 LANGUAGE plpgsql
 AS $fn$
 BEGIN
+  IF TG_OP = 'DELETE' AND OLD.created_at < allgres_private.retention_cutoff('audit') THEN
+    RETURN OLD;  -- sql/retention.sql
+  END IF;
   RAISE EXCEPTION 'audit_log is append-only'
     USING ERRCODE = 'P0001';
 END;

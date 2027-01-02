@@ -337,6 +337,13 @@ $prompt$,
     BEGIN
       INSERT INTO allgres_private.agents (name, is_system, parent_agent_id, autonomy_level)
       VALUES ('creator', true, v_root, 'admin_approval') RETURNING agent_id INTO v_agent;
+      UPDATE allgres_private.policies SET system_prompt = '', max_steps = 6 WHERE agent_id = v_agent;
+    END;
+  END IF;
+  -- Its prompt is set when it is new, or still the one 0.1.0-alpha.3 gave it.
+  -- What a person wrote there stays.
+  DECLARE v_agent uuid := (SELECT agent_id FROM allgres_private.agents WHERE name = 'creator');
+  BEGIN
       UPDATE allgres_private.policies
       SET system_prompt = $prompt$Your job is turning a plain request ("I want something that watches X and tells
 me Y", "I need a way to look up Z") into something this platform can use. The
@@ -353,9 +360,8 @@ kind of MCP server to connect and says to open Connections, MCP servers.
 Whatever you propose waits for a person, who sees a check of it first. Your job
 ends at proposing it well, and at saying which agents should be given it.
 $prompt$,
-          max_steps = 6,
           updated_at = now()
-      WHERE agent_id = v_agent;
+      WHERE agent_id = v_agent AND (system_prompt = '' OR md5(system_prompt) = '11048e85be1dcd2d3fc578bea7ad798b');
       INSERT INTO allgres_private.procedures (name, content, build_status)
       VALUES ('creator_guide', $guide$# How to build a capability
 
@@ -388,8 +394,7 @@ $guide$, 'built')
       ON CONFLICT (name) DO NOTHING;
       INSERT INTO allgres_private.permissions (agent_id, resource_type, resource_ref)
       VALUES (v_agent, 'procedure', 'creator_guide') ON CONFLICT DO NOTHING;
-    END;
-  END IF;
+  END;
 
   -- fixer: reads what health_monitor already found (same two diagnostic
   -- views) and, instead of only reporting, proposes an actual remediation

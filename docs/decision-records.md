@@ -46,7 +46,8 @@ Each record holds:
   lands on the same side, so the evaluation set never shares a situation with
   the training set.
 
-Records and labels are append-only: they cannot be edited or deleted. A
+Records and labels are append-only: they cannot be edited or deleted, except that an
+admin may set how many days they are kept ([retention.md](retention.md)). A
 person's own decision gets a `gold` label when it is recorded. To correct an
 answer, add another label; the export uses the latest label of the best tier.
 

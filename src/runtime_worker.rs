@@ -13,7 +13,7 @@ use crate::function_exec::{pump_function_builds, pump_function_calls, pump_work_
 use crate::procedure_exec::{pump_procedure_builds, pump_procedure_calls};
 use crate::sandbox::pump_sql;
 use crate::truncate_utf8;
-use crate::{HTTP_TIMEOUT, MAX_RESPONSE_BYTES, PUMP_BUSY, PUMP_IDLE_MAX, PUMP_IDLE_MIN};
+use crate::{HTTP_TIMEOUT, MAX_RESPONSE_BYTES, PUMP_BUSY, PUMP_IDLE_MAX, PUMP_IDLE_MIN, VERSION};
 use pgrx::bgworkers::{BackgroundWorker, SignalWakeFlags};
 use pgrx::prelude::*;
 use pgrx::JsonB;
@@ -23,13 +23,21 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
-pub(crate) fn extension_is_installed() -> bool {
-    BackgroundWorker::transaction(|| {
-        Spi::get_one::<bool>("SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'allgres')")
-            .ok()
-            .flatten()
-            .unwrap_or(false)
-    })
+/// Why the worker may not touch the control plane now; None when it may. A
+/// library of one version must not run the SQL of another: between installing a
+/// new package and `ALTER EXTENSION allgres UPDATE` (docs/upgrading.md) it waits.
+pub(crate) fn not_ready() -> Option<String> {
+    let installed = BackgroundWorker::transaction(|| {
+        Spi::get_one::<String>("SELECT max(extversion) FROM pg_extension WHERE extname = 'allgres'").ok().flatten()
+    });
+    match installed {
+        None => Some("extension_not_installed".to_string()),
+        Some(v) if v != VERSION => Some(format!(
+            "this database has allgres {v} and PostgreSQL runs the library of {VERSION}: \
+             run ALTER EXTENSION allgres UPDATE, or restart PostgreSQL if that is done"
+        )),
+        Some(_) => None,
+    }
 }
 
 /// Privilege drop, run at the top of every runtime transaction. The worker
@@ -114,6 +122,20 @@ fn propagate_outbound_cancellations() {
             }
         }
     }
+}
+
+/// Removes a little of what is past the time an admin set (sql/retention.sql;
+/// nothing by default). True when there is more.
+fn prune() -> bool {
+    BackgroundWorker::transaction(|| {
+        drop_privileges()
+            && Spi::get_one::<bool>("SELECT (allgres_public.fn_prune()->>'more')::boolean")
+                .unwrap_or_else(|e| {
+                    pgrx::warning!("Allgres fn_prune: {}", e);
+                    None
+                })
+                .unwrap_or(false)
+    })
 }
 
 /// The calls on their way, and the threads they are on.
@@ -554,7 +576,7 @@ pub extern "C-unwind" fn allgres_runtime_main(_arg: pg_sys::Datum) {
     let (finished, results) = std::sync::mpsc::channel::<OutboundResult>();
     let mut calls =
         Calls { models: HttpPool::new(Line::Models, &finished), tools: HttpPool::new(Line::Tools, &finished) };
-    let mut ready = false;
+    let mut waiting = Some("extension_not_installed".to_string());
     let mut next_pump = Instant::now();
     let mut idle_delay = PUMP_IDLE_MIN;
 
@@ -564,11 +586,15 @@ pub extern "C-unwind" fn allgres_runtime_main(_arg: pg_sys::Datum) {
     const RPC_TICK: Duration = Duration::from_millis(20);
     const CANCEL_CHECK: Duration = Duration::from_millis(100);
     let mut next_cancel_check = Instant::now();
+    const PRUNE_PAUSE: Duration = Duration::from_secs(10);
+    const PRUNE_MORE: Duration = Duration::from_millis(250);
+    let mut next_prune = Instant::now() + PRUNE_MORE;
+    let mut pruning = false;
     while BackgroundWorker::wait_latch(Some(RPC_TICK)) {
         // 1. Dashboard RPC first: it must never queue behind network I/O.
         loop {
             match rpc.accept() {
-                Ok((s, _)) => handle_rpc_stream(s, ready),
+                Ok((s, _)) => handle_rpc_stream(s, waiting.as_deref()),
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
                 Err(e) => {
                     pgrx::warning!("Allgres RPC accept: {}", e);
@@ -618,7 +644,11 @@ pub extern "C-unwind" fn allgres_runtime_main(_arg: pg_sys::Datum) {
             continue;
         }
 
-        ready = extension_is_installed();
+        let was = std::mem::replace(&mut waiting, not_ready());
+        if let Some(why) = waiting.as_ref().filter(|why| was.as_ref() != Some(*why)) {
+            pgrx::warning!("Allgres worker is waiting: {}", why);
+        }
+        let ready = waiting.is_none();
         let mut queued = 0usize;
 
         if ready {
@@ -705,11 +735,17 @@ pub extern "C-unwind" fn allgres_runtime_main(_arg: pg_sys::Datum) {
         // same reasoning, just CALL instead of SELECT.
         let procedures_ran = if ready { pump_procedure_builds() + pump_procedure_calls() } else { 0 };
 
+        // 7. Old records, in small rounds so that nobody waits for them.
+        if ready && Instant::now() >= next_prune {
+            pruning = prune();
+            next_prune = Instant::now() + if pruning { PRUNE_MORE } else { PRUNE_PAUSE };
+        }
+
         if queued > 0 || sql_ran > 0 || functions_ran > 0 || procedures_ran > 0 {
             idle_delay = PUMP_IDLE_MIN;
             next_pump = Instant::now() + PUMP_BUSY;
         } else {
-            next_pump = Instant::now() + idle_delay;
+            next_pump = Instant::now() + if pruning { PRUNE_MORE } else { idle_delay };
             idle_delay = (idle_delay * 2).min(PUMP_IDLE_MAX);
         }
     }

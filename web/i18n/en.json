@@ -1369,7 +1369,16 @@
    "Calls at once": "Calls at once",
    "How many calls may be on their way at the same time, for all agents together, from 1 to 64. More wait their turn. Set models to 1 for a local model that answers one at a time. A change applies within seconds; calls already on their way are finished.": "How many calls may be on their way at the same time, for all agents together, from 1 to 64. More wait their turn. Set models to 1 for a local model that answers one at a time. A change applies within seconds; calls already on their way are finished.",
    "To models": "To models",
-   "To tools and APIs": "To tools and APIs"
+   "To tools and APIs": "To tools and APIs",
+   "How long to keep records": "How long to keep records",
+   "In days. Empty keeps them forever. What is older is removed for good, a little at a time. What is still going on or waits for a person stays.": "In days. Empty keeps them forever. What is older is removed for good, a little at a time. What is still going on or waits for a person stays.",
+   "Finished work": "Finished work",
+   "Chats and room messages": "Chats and room messages",
+   "Audit log and decision records": "Audit log and decision records",
+   "forever": "forever",
+   "Database size: {0} MB": "Database size: {0} MB",
+   "Rows removed so far: {0}": "Rows removed so far: {0}",
+   "This removes what is older now, and it cannot be undone: {0} finished pieces of work, {1} chats, {2} audit entries (10000 means that many or more). Go on?": "This removes what is older now, and it cannot be undone: {0} finished pieces of work, {1} chats, {2} audit entries (10000 means that many or more). Go on?"
   }
  }
 }
