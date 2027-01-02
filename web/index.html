@@ -1647,7 +1647,7 @@ function setupSettingsSections(scope){
   const groups={
     Integrations:['LLM providers','Calls at once','API connections'],
     Automation:['Capability lifecycle','Functions','Procedures','Function model experiments','Schedules'],
-    Administration:['SQL sandbox allowlist','Dashboard access','Language','Theme','Users']
+    Administration:['SQL sandbox allowlist','Dashboard access','How long to keep records','Language','Theme','Users']
   };
   if(!groups[state.settingsTab])state.settingsTab='Integrations';
   const panels=[...$('#view').children].filter(el=>el.classList.contains('panel'));
@@ -1676,15 +1676,15 @@ const SETTINGS_PAGES={
   APIs:['API connections'],
   Abilities:['Capability lifecycle','Functions','Procedures','Function model experiments'],
   Schedules:['Schedules'],
-  Settings:['Dashboard access','SQL sandbox allowlist','Language','Theme'],
+  Settings:['Dashboard access','How long to keep records','SQL sandbox allowlist','Language','Theme'],
 };
 async function settings(scope){
   // Independent lists, fetched together: one round trip's wait instead of eleven in a row.
   // A page asks only for the lists its own panels show (it used to ask for all nine every time,
   // which with quick clicking between menus made a person run into the request limit).
-  const needs={APIs:['conns'],Abilities:['procs','funcs','texps','caps'],Schedules:['scheds','procs'],Settings:['al']};
+  const needs={APIs:['conns'],Abilities:['procs','funcs','texps','caps'],Schedules:['scheds','procs'],Settings:['al','keep']};
   const want=k=>!scope||(needs[state.page]||[]).includes(k);
-  const [d,al,conns,procs,funcs,da,scheds,texps,caps]=await Promise.all([
+  const [d,al,conns,procs,funcs,da,scheds,texps,caps,keep]=await Promise.all([
     api('/api/v1/settings'),
     want('al')?rpc('allowlist.list').catch(()=>({allowlist:[]})):{allowlist:[]},
     want('conns')?rpc('connections.list').catch(()=>({connections:[]})):{connections:[]},
@@ -1693,7 +1693,8 @@ async function settings(scope){
     state.agents.length?null:api('/api/v1/agents'),
     want('scheds')?rpc('schedules.list').catch(()=>({schedules:[]})):{schedules:[]},
     want('texps')?rpc('function_experiments.list').catch(()=>({experiments:[]})):{experiments:[]},
-    want('caps')?rpc('capabilities.list').catch(()=>({capabilities:[],metrics:{}})):{capabilities:[],metrics:{}}
+    want('caps')?rpc('capabilities.list').catch(()=>({capabilities:[],metrics:{}})):{capabilities:[],metrics:{}},
+    want('keep')?rpc('settings.retention').catch(()=>null):null
   ]);
   state.settings=d;
   state.connections=conns.connections||[];
@@ -1713,6 +1714,15 @@ async function settings(scope){
   const calls=d.calls_at_once||{};
   $('#view').insertAdjacentHTML('beforeend',`<div class="panel"><h3>Calls at once</h3><div class="muted u-margin-bottom-10px">How many calls may be on their way at the same time, for all agents together, from 1 to 64. More wait their turn. Set models to 1 for a local model that answers one at a time. A change applies within seconds; calls already on their way are finished.</div><div class="row"><div class="field"><label for="callsModels">To models</label><input class="input" id="callsModels" type="number" min="1" max="64" value="${esc(calls.models)}"></div><div class="field"><label for="callsTools">To tools and APIs</label><input class="input" id="callsTools" type="number" min="1" max="64" value="${esc(calls.tools)}"></div><button class="btn primary" id="saveCalls">Save</button></div></div>`);
   $('#saveCalls').onclick=async()=>{try{await rpc('settings.set_calls',{models:$('#callsModels').value,tools:$('#callsTools').value});toast('Saved')}catch(e){toast(e.message)}};
+  if(keep){
+    const field=(id,label,v)=>`<div class="field"><label for="${id}">${label}</label><input class="input" id="${id}" type="number" min="1" max="36500" placeholder="forever" value="${esc(v??'')}"></div>`;
+    $('#view').insertAdjacentHTML('beforeend',`<div class="panel"><h3>How long to keep records</h3><div class="muted u-margin-bottom-10px">In days. Empty keeps them forever. What is older is removed for good, a little at a time. What is still going on or waits for a person stays.</div><div class="row">${field('keepWork','Finished work',keep.work_days)}${field('keepChats','Chats and room messages',keep.chats_days)}${field('keepAudit','Audit log and decision records',keep.audit_days)}<button class="btn primary" id="saveKeep">Save</button></div><div class="muted">${esc(tf('Database size: {0} MB',Math.round(keep.database_bytes/1048576)))}${keep.removed?' · '+esc(tf('Rows removed so far: {0}',keep.removed)):''}</div></div>`);
+    $('#saveKeep').onclick=async()=>{try{
+      const days={work_days:$('#keepWork').value,chats_days:$('#keepChats').value,audit_days:$('#keepAudit').value};
+      const {would_remove:n}=await rpc('settings.retention',days);
+      if(n.work+n.chats+n.audit&&!confirm(tf('This removes what is older now, and it cannot be undone: {0} finished pieces of work, {1} chats, {2} audit entries (10000 means that many or more). Go on?',n.work,n.chats,n.audit)))return;
+      await rpc('settings.set_retention',days);toast('Saved')}catch(e){toast(e.message)}};
+  }
   setupSettingsSections(scope);
   langPanel();
   if(scope&&PAGE_INTROS[state.page]&&state.page!=='Abilities')$('#view').insertAdjacentHTML('afterbegin',`<div class="muted u-margin-bottom-10px">${esc(PAGE_INTROS[state.page])}</div>`);

@@ -4,6 +4,8 @@ All notable changes will be documented here.
 
 ## Unreleased
 
+- **Upgrades:** a database of 0.1.0-alpha.3 is brought to this version with `ALTER EXTENSION allgres UPDATE` after installing it and restarting PostgreSQL; its data stays. Until the statement has run, the worker waits and says so. See [Upgrading](docs/upgrading.md).
+- **Keeping records:** they are kept forever, as before, unless an admin sets a number of days under **Settings → How long to keep records**: for finished work, for chats and room messages, and for the audit log and decision records (`settings.retention`, `settings.set_retention`). See [How long records are kept](docs/retention.md).
 - **Chat:** pressing **New chat** while the page was still opening could draw the chat twice, and the second copy erased what had been typed. It is drawn once now.
 - **Backup:** `pg_dump` takes every table. It used to leave out 69 of 114, users, conversations, rooms and decision records among them, and functions, procedures and providers failed to restore. A restore now gives back the same rows, edits to seeded agents and providers included. It has one new step, `allgres_private.prepare_restore()`; see [Backup and restore](docs/backup-and-restore.md). **Databases created by an earlier build still dump incompletely: use `pg_basebackup` for them.**
 - **Security fixes:**

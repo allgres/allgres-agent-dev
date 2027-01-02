@@ -40,6 +40,41 @@ Not changed: `permissions.grant` stays the operator's unrestricted tool (docs/ca
 
 Not in a dump, on purpose: signed-in browser sessions (the table holds working tokens), OAuth sign-ins in progress, the per-transaction context of a local call, and the SQL function allowlist (the extension's own list). `prepare_restore` is a step of its own, because clearing rows must not happen unasked.
 
+## Retention and upgrades
+
+Decided by the owner on 2027-01-02: records are kept forever unless an admin
+sets otherwise, and an older database is brought up to date as with any other
+PostgreSQL extension (`ALTER EXTENSION allgres UPDATE`). Done when:
+
+Retention (`docs/retention.md`)
+
+- [x] Without a setting nothing is ever removed.
+- [x] An admin sets days for finished work, chats and the audit trail, on the
+  page and by RPC; a person who is not an admin cannot.
+- [x] What is still going on, waits for a person, or is used by a running trial
+  stays. The append-only tables still refuse every other delete and update.
+- [x] The real worker removes a large backlog while it goes on answering.
+
+Upgrade (`docs/upgrading.md`)
+
+- [x] A database made by the released 0.1.0-alpha.3 goes to this version with
+  one `ALTER EXTENSION allgres UPDATE`; its data is the same afterwards.
+- [x] The result has the same tables, columns, constraints, indexes, triggers,
+  functions, rights and backup registrations as a new installation.
+- [x] What a person changed (prompts, policies) or deleted stays so.
+- [x] A failed upgrade leaves the database as it was.
+- [x] Between the new library and the `UPDATE`, the worker waits and says why.
+- [x] CI upgrades on every change and fails when the script is out of date.
+
+Checked by: `sql/selftest_retention.sql`, `tests/retention_e2e.sql` (the real
+worker), the Settings test in `tests/ui-feature-effects.spec.mjs`;
+`scripts/upgrade_test.sh` in CI on PostgreSQL 16, 17 and 18. Once by hand on
+PostgreSQL 16: the released 0.1.0-alpha.3 library and worker with the rows its
+own tests leave, then the new library, the `UPDATE`, work by the new worker, and
+a dump and restore; and an upgrade of the public main branch after
+0.1.0-alpha.3. Models were the built-in mock. Not checked: an upgrade inside the
+container images, and weeks of continuous running.
+
 ## Final alpha gates in progress
 
 - Browser role, direct-navigation, keyboard, and mobile regression tests run against an isolated real dashboard.

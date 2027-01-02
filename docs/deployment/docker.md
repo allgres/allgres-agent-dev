@@ -53,7 +53,7 @@ Every image carries `org.opencontainers.image.version` (the extension version, f
 docker inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }} {{ index .Config.Labels "org.opencontainers.image.revision" }}' ghcr.io/allgres/allgres-agent-dev:main
 ```
 
-**Upgrading an existing data volume is not supported yet.** The database objects are installed once, when the data directory is first created, and the alpha has no upgrade path between versions. Starting a newer image on an older volume can leave the screens expecting functions the database does not have. For a trial, start without a volume (the container's data is thrown away with it); with a volume, start a new one for each version.
+**Upgrading an existing data volume.** The database objects are installed when the data directory is first created; a newer image brings only the library. Start it on the volume, then run `docker exec <container> psql -U postgres -d postgres -c 'ALTER EXTENSION allgres UPDATE'`. Until then the worker waits and says so. This works from one release to the next ([Upgrading](../upgrading.md)). `:main` also moves between releases, and such a build has no upgrade: start each with a new volume.
 
 Both published ports (`5432`, `8088`) are bound to host loopback only; see
 [Exposure](../security.md#exposure) before changing that.

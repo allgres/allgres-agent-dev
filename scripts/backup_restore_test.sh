@@ -13,8 +13,9 @@ trap 'dropdb --if-exists "$dst"; rm -rf "$dir"' EXIT
 q() { psql -X -q -v ON_ERROR_STOP=1 "$@"; }
 
 # One line per table: name, rows, and a checksum of all its rows in any order.
+# By column name: an upgraded database has its columns in another order.
 cat > "$dir/sums.sql" <<'SQL'
-SELECT format('SELECT %L, count(*), md5(COALESCE(string_agg(t::text, E''\n'' ORDER BY t::text COLLATE "C"), '''')) FROM allgres_private.%I t',
+SELECT format('SELECT %L, count(*), md5(COALESCE(string_agg(to_jsonb(t)::text, E''\n'' ORDER BY to_jsonb(t)::text COLLATE "C"), '''')) FROM allgres_private.%I t',
               c.relname, c.relname)
 FROM pg_class c
 WHERE c.relnamespace = 'allgres_private'::regnamespace AND c.relkind IN ('r', 'p')

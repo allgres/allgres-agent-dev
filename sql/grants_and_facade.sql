@@ -327,6 +327,9 @@ REVOKE ALL ON FUNCTION allgres_public.fn_submit_result(uuid, jsonb) FROM PUBLIC;
 REVOKE ALL ON FUNCTION allgres_public.fn_pump(text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION allgres_public.fn_dispatch_tasks() FROM PUBLIC;
 REVOKE ALL ON FUNCTION allgres_public.fn_calls_at_once() FROM PUBLIC;
+REVOKE ALL ON FUNCTION allgres_public.fn_prune(int) FROM PUBLIC;
+REVOKE ALL ON FUNCTION allgres_public.fn_retention(int, int, int) FROM PUBLIC;
+REVOKE ALL ON FUNCTION allgres_public.fn_set_retention(int, int, int) FROM PUBLIC;
 REVOKE ALL ON FUNCTION allgres_public.fn_set_calls_at_once(int, int) FROM PUBLIC;
 REVOKE ALL ON FUNCTION allgres_public.fn_claim_outbound(int, text, int) FROM PUBLIC;
 REVOKE ALL ON FUNCTION allgres_public.fn_complete_outbound(uuid, int, text) FROM PUBLIC;
@@ -355,6 +358,7 @@ GRANT EXECUTE ON FUNCTION allgres_public.fn_submit_result(uuid, jsonb) TO allgre
 GRANT EXECUTE ON FUNCTION allgres_public.fn_pump(text) TO allgres_worker;
 GRANT EXECUTE ON FUNCTION allgres_public.fn_dispatch_tasks() TO allgres_worker;
 GRANT EXECUTE ON FUNCTION allgres_public.fn_calls_at_once() TO allgres_worker;
+GRANT EXECUTE ON FUNCTION allgres_public.fn_prune(int) TO allgres_worker;
 GRANT EXECUTE ON FUNCTION allgres_public.fn_claim_outbound(int, text, int) TO allgres_worker;
 GRANT EXECUTE ON FUNCTION allgres_public.fn_complete_outbound(uuid, int, text) TO allgres_worker;
 GRANT EXECUTE ON FUNCTION allgres_public.fn_claim_sql(int) TO allgres_worker;
@@ -1827,6 +1831,14 @@ BEGIN
           WHERE p.name NOT LIKE 'selftest%'
         ), '[]'::jsonb)
       );
+
+    WHEN 'settings.retention' THEN
+      PERFORM allgres_private.require_admin_if_accounts_exist(p_request->>'session_token');
+      RETURN allgres_public.fn_retention(NULLIF(p_request->>'work_days','')::int, NULLIF(p_request->>'chats_days','')::int, NULLIF(p_request->>'audit_days','')::int);
+
+    WHEN 'settings.set_retention' THEN
+      PERFORM allgres_private.require_admin_if_accounts_exist(p_request->>'session_token');
+      RETURN allgres_public.fn_set_retention(NULLIF(p_request->>'work_days','')::int, NULLIF(p_request->>'chats_days','')::int, NULLIF(p_request->>'audit_days','')::int);
 
     WHEN 'settings.set_calls' THEN
       PERFORM allgres_private.require_admin_if_accounts_exist(p_request->>'session_token');

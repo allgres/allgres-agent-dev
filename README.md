@@ -66,7 +66,7 @@ exactly-once execution.
 Read the [architecture](docs/architecture.md) and
 [security model](docs/security.md) for the execution boundaries.
 
-> **Public alpha · `0.1.0-alpha.3`** — built for evaluation.
+> **Public alpha · `0.1.0-alpha.4`** — built for evaluation.
 > Read the [known limitations](KNOWN_ISSUES.md) before using real data or
 > exposing the dashboard. Report vulnerabilities through
 > [private disclosure](SECURITY.md).
@@ -165,6 +165,6 @@ The repository includes CI jobs for native PostgreSQL 16–18, Docker smoke test
 
 See [KNOWN_ISSUES.md](KNOWN_ISSUES.md) for current alpha limitations.
 
-Want to see a real agent task? Try the [order-review example](examples/order-review/README.md). To contribute, start with [CONTRIBUTING.md](CONTRIBUTING.md). For deployment and backups, see the [deployment guides](docs/deployment/docker.md) and [backup guide](docs/backup-and-restore.md).
+Want to see a real agent task? Try the [order-review example](examples/order-review/README.md). To contribute, start with [CONTRIBUTING.md](CONTRIBUTING.md). For deployment and backups, see the [deployment guides](docs/deployment/docker.md) [upgrade guide](docs/upgrading.md), and [backup guide](docs/backup-and-restore.md).
 
 Apache-2.0. [License](LICENSE).

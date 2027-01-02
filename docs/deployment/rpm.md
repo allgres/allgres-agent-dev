@@ -45,4 +45,6 @@ sudo -u postgres psql -d postgres -v ON_ERROR_STOP=1 \
 
 Use `SHOW config_file;` in `psql` to locate the active configuration file and your distribution's PostgreSQL service to restart it. The dashboard listens on `127.0.0.1:8088` by default. Follow the [source install guide](source-install.md) for first-admin setup, PostgreSQL service environment variables, and verification, and the [security model](../security.md) before exposing the dashboard.
 
+To move to a newer RPM, install it, restart PostgreSQL and run `ALTER EXTENSION allgres UPDATE` in each database ([Upgrading](../upgrading.md)).
+
 The RPM build and lint run in CI and on alpha tags before the RPM is attached to the release. The published `v0.1.0-alpha.1` RPM was downloaded into a clean Fedora 43 container, installed with `dnf`, and used to initialize and start PostgreSQL 18.6 with `shared_preload_libraries=allgres`. `CREATE EXTENSION allgres` returned version `0.1.0-alpha.1`. `fn_selftest()` passed 212 cases without optional `pgcrypto`, and 361 cases with `postgresql-contrib` and `CREATE EXTENSION pgcrypto` (0 failures in both runs). This was a disposable container smoke test, not a systemd service or host upgrade test.

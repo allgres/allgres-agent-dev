@@ -20,9 +20,9 @@ purpose: signed-in browser sessions (the table holds working tokens; people
 sign in again), OAuth sign-ins in progress, the per-transaction context of a
 local call, and the SQL function allowlist (the extension's own list).
 
-A dump made by a build before this one lacks most tables (users,
-conversations, rooms and more). PostgreSQL decides this when the extension is
-created, so an existing install needs a physical backup instead.
+A dump of a database that is still at 0.1.0-alpha.3 lacks most tables (users,
+chats and more): use a physical backup there. The [upgrade](upgrading.md) puts
+this right.
 
 The restore below has three things a plain `pg_restore` would get wrong:
 
@@ -38,7 +38,7 @@ The restore below has three things a plain `pg_restore` would get wrong:
   their place. It needs a superuser and refuses a database that is in use or
   that the worker is attached to.
 
-Restore with the same Allgres version the dump was made with, and give the new
+Restore with the same Allgres version the dump was made with ([upgrade](upgrading.md) before the dump or after the restore), and give the new
 server the same `ALLGRES_SECRET_KEY`: stored keys are encrypted with it, and
 it is not in the dump.
 

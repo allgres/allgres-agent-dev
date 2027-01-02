@@ -40,9 +40,9 @@ docker pull ghcr.io/allgres/allgres-agent-dev-cnpg-ext:latest
 
 The example omits `Database.spec.extensions[].version`, so a new database
 installs the image's default extension version. `:latest` is resolved when a
-pod is created; it does not upgrade an existing database. Alpha releases have
-no extension upgrade script yet, so use a fresh evaluation database when
-moving between versions.
+pod is created; it does not upgrade an existing database. After the
+pods run the new image, run `ALTER EXTENSION allgres UPDATE` in the database as
+a superuser (see [Upgrading](../upgrading.md)).
 
 Use that directly as `cnpg/cluster-example.yaml`'s `image.reference` and
 skip building anything yourself. A personal build pushed to your own GHCR

@@ -1,36 +1,28 @@
 # Known limitations
 
-Allgres `0.1.0-alpha.3` is a public alpha. Use it for evaluation and
+Allgres `0.1.0-alpha.4` is a public alpha. Use it for evaluation and
 development, not as the only copy of production data.
 
 ## Upgrade compatibility
 
-The alpha does not provide extension upgrade scripts. Install it into a new
-database. Until the first stable release, schema and API compatibility may
-change between alpha versions.
+A database made by 0.1.0-alpha.3 is brought up to date with `ALTER EXTENSION
+allgres UPDATE` ([Upgrading](docs/upgrading.md)). Earlier alphas, and builds of
+the development branch between releases, have no upgrade. Until the first stable
+release, schema and API compatibility may change between alpha versions.
 
 ### Role names
 
-Builds before this one created cluster-wide roles named plain `operator`,
-`worker` and `sandbox`. They are now `allgres_operator`, `allgres_worker` and
-`allgres_sandbox`. Roles belong to the cluster, so dropping the extension or
-its database leaves the old ones, and the new build does not touch them: they
-may be yours. If only Allgres used them, remove them once the last older
-database is gone: `DROP OWNED BY operator, worker, sandbox` in each database,
-then `DROP ROLE operator, worker, sandbox`. A login that used `operator`, and
-your own `GRANT ... TO sandbox` for agents, need the new name.
+Up to 0.1.0-alpha.3 the cluster-wide roles were named plain `operator`, `worker`
+and `sandbox`. An upgrade keeps what was given to them working and leaves them in
+the cluster; [Upgrading](docs/upgrading.md#from-010-alpha3) says how to remove
+them. Dropping the extension or its database leaves them too.
 
-### Names an older database may hold
+### Logical backups of 0.1.0-alpha.3
 
-A Function named `http_get`, `http_request`, `mcp_call` or `plpgsql`, or two
-agents whose names differ only in case or outer spaces, can no longer be
-stored. Rename them in the old database before copying its data into a new one.
-
-### Logical backups of older builds
-
-`pg_dump` of a database created by an earlier build leaves out users,
-conversations, rooms and most other tables. Back such an install up with
-`pg_basebackup`. See [Backup and restore](docs/backup-and-restore.md).
+`pg_dump` of a database that is still at 0.1.0-alpha.3 leaves out users,
+conversations and most other tables. Back it up with `pg_basebackup`. After the
+upgrade `pg_dump` takes everything. See
+[Backup and restore](docs/backup-and-restore.md).
 
 ## Deployment coverage
 
